@@ -315,9 +315,11 @@ impl Hanging {
 
     fn turn(&mut self, renderer: &mut Renderer, now: Instant) {
         let count = self.frames.as_ref().map_or(1, |f| f.frame_count());
-        if self.turns_at.is_some_and(|at| now >= at) {
+        if let Some(at) = self.turns_at.filter(|at| now >= *at) {
             self.current = (self.current + 1) % count;
-            self.show(renderer, now);
+            // Counting from when it was due keeps the picture's own speed.
+            let on_time = now - at < Duration::from_millis(100);
+            self.show(renderer, if on_time { at } else { now });
         }
     }
 }
@@ -506,7 +508,8 @@ fn perform(shared: &Shared, output: Output) -> anyhow::Result<()> {
             let on_time = now.saturating_duration_since(was_due) < pace;
             let base = if on_time { was_due } else { now };
             due = next_frame(&sim, now).map(|at| at.max(base + pace));
-            if let Some(at) = hanging.turns_at {
+            // An animated background changes along with moving water.
+            if let Some(at) = hanging.turns_at.filter(|_| sim.resting()) {
                 due = Some(due.map_or(at, |due| due.min(at)));
             }
         } else {

@@ -10,7 +10,10 @@
 //! spends two command buffers on every pass, and those cost more CPU time than
 //! everything else here put together.
 
-use std::sync::{Arc, OnceLock};
+use std::{
+    cell::Cell,
+    sync::{Arc, OnceLock},
+};
 
 use bytemuck::{Pod, Zeroable};
 use half::f16;
@@ -179,7 +182,10 @@ pub enum Backdrop<'a> {
 struct BackdropTexture {
     texture: wgpu::Texture,
     size: (u32, u32),
-    mips: u32,
+    /// Each smaller level, with the one it's made from.
+    mips: Vec<(wgpu::TextureView, wgpu::BindGroup)>,
+    /// The smaller levels are of an older picture.
+    stale: Cell<bool>,
 }
 
 pub struct Renderer {
@@ -197,6 +203,8 @@ pub struct Renderer {
     two_textures: wgpu::BindGroupLayout,
     smear_layout: wgpu::BindGroupLayout,
     base_bind: wgpu::BindGroup,
+    /// The same without a background image.
+    bare_bind: wgpu::BindGroup,
     backdrop: Option<BackdropTexture>,
     /// The background that is on its way out.
     leaving: Option<BackdropTexture>,
@@ -480,7 +488,7 @@ impl Renderer {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
             ..Default::default()
         });
-        let base_bind = base_bind_group(
+        let bare_bind = base_bind_group(
             device,
             &base_layout,
             &frame,
@@ -500,7 +508,8 @@ impl Renderer {
             one_texture,
             two_textures,
             smear_layout,
-            base_bind,
+            base_bind: bare_bind.clone(),
+            bare_bind,
             backdrop: None,
             leaving: None,
             see_through: false,
@@ -544,14 +553,23 @@ impl Renderer {
             return;
         }
         if self.backdrop.as_ref().map(|b| b.size) != Some((width, height)) {
-            let mips = (width.max(height).ilog2() + 1).min(7);
-            let texture = self.gpu.device.create_texture(&texture("backdrop", extent(width, height, 1), mips, BACKDROP, wgpu::TextureUsages::TEXTURE_BINDING
+            let levels = (width.max(height).ilog2() + 1).min(7);
+            let texture = self.gpu.device.create_texture(&texture("backdrop", extent(width, height, 1), levels, BACKDROP, wgpu::TextureUsages::TEXTURE_BINDING
                     | wgpu::TextureUsages::COPY_DST
                     | wgpu::TextureUsages::RENDER_ATTACHMENT));
+            let view = |level: u32| {
+                texture.create_view(&wgpu::TextureViewDescriptor {
+                    base_mip_level: level,
+                    mip_level_count: Some(1),
+                    ..Default::default()
+                })
+            };
+            let source = |level| bind_views(&self.gpu.device, &self.one_texture, &[&view(level)]);
             self.backdrop = Some(BackdropTexture {
+                mips: (1..levels).map(|n| (view(n), source(n - 1))).collect(),
                 texture,
                 size: (width, height),
-                mips,
+                stale: Cell::new(true),
             });
             self.rebind();
         }
@@ -568,42 +586,19 @@ impl Renderer {
             },
             extent(width, height, 1),
         );
-        self.fill_mips(backdrop);
+        backdrop.stale.set(true);
     }
 
-    fn fill_mips(&self, backdrop: &BackdropTexture) {
-        let device = &self.gpu.device;
-        let view = |level: u32| {
-            backdrop.texture.create_view(&wgpu::TextureViewDescriptor {
-                base_mip_level: level,
-                mip_level_count: Some(1),
-                ..Default::default()
-            })
-        };
-        let mut encoder = device.create_command_encoder(&Default::default());
-        for level in 1..backdrop.mips {
-            let source = bind_views(device, &self.one_texture, &[&view(level - 1)]);
-            // The base group can't be used here: it binds the whole texture.
-            let base = base_bind_group(
-                device,
-                &self.base_layout,
-                &self.frame,
-                &self.sampler,
-                [
-                    &self.waves_view,
-                    &self.glyphs_view,
-                    &self.blank,
-                    &self.blank,
-                ],
-            );
-            draw(&mut encoder, "mips", (&view(level), None), |pass| {
+    fn fill_mips(&self, encoder: &mut wgpu::CommandEncoder, backdrop: &BackdropTexture) {
+        for (level, source) in &backdrop.mips {
+            draw(encoder, "mips", (level, None), |pass| {
                 pass.set_pipeline(&self.mip);
-                pass.set_bind_group(0, &base, &[]);
-                pass.set_bind_group(1, &source, &[]);
+                // The usual base group binds the whole picture.
+                pass.set_bind_group(0, &self.bare_bind, &[]);
+                pass.set_bind_group(1, source, &[]);
                 pass.draw(0..3, 0..1);
             });
         }
-        self.gpu.queue.submit([encoder.finish()]);
     }
 
     fn rebind(&mut self) {
@@ -846,6 +841,11 @@ impl Renderer {
         self.upload(sim, logical.0 / targets.caustics_width as f32, GRIDS[grid]);
 
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        for picture in [&self.backdrop, &self.leaving].into_iter().flatten() {
+            if picture.stale.take() {
+                self.fill_mips(&mut encoder, picture);
+            }
+        }
         // On the timer the blur is only a trace of glow: now and then is enough.
         let blur = sim.calm.value > 0.004 || self.frames.is_multiple_of(4);
         if !fresh {

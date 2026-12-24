@@ -333,6 +333,17 @@ impl Simulation {
 
     /// True while something still has to be drawn moving.
     pub fn animating(&self) -> bool {
+        self.changing() || self.digits_turning()
+    }
+
+    /// Digits are melting into others, or making room for them.
+    fn digits_turning(&self) -> bool {
+        let still = |s: &Slot| s.morph >= 1.0 && s.x.settled(0.001) && s.opacity.settled(0.002);
+        self.clock_opacity.value >= 0.01 && !self.slots.iter().all(still)
+    }
+
+    /// Anything but the digits is on its way somewhere.
+    fn changing(&self) -> bool {
         let clock_moving = self.clock.iter().any(|s| !s.settled(0.05));
         !(self.level.settled(0.05)
             && self.frost.settled(0.002)
@@ -345,18 +356,14 @@ impl Simulation {
             && self.flow.settled(0.002)
             && self.flash < 0.004
             && !clock_moving
-            && (self.clock_opacity.value < 0.01
-                || self.slots.iter().all(|s| {
-                    s.morph >= 1.0 && s.x.settled(0.001) && s.opacity.settled(0.002)
-                }))
             && self.look.close_to(&self.input.look))
     }
 
-    /// Something quick is going on. The rest of the time the water only sways,
-    /// which looks the same with fewer frames.
+    /// Something quick is going on. The rest of the time the water only sways and
+    /// a digit turns every second, which look the same with fewer frames.
     pub fn lively(&self) -> bool {
         let falling = |p: &Particle| matches!(p.kind, Kind::Drop | Kind::Spray);
-        self.animating()
+        self.changing()
             || self.rain.value > 0.02
             || self.waves.energy() > 9.0
             || self.particles.iter().any(falling)

@@ -224,6 +224,7 @@ impl Hanging {
 
     fn hang(&mut self, wall: Wall, renderer: &mut Renderer, now: Instant) {
         *self = Self::nothing();
+        renderer.retire_backdrop();
         match wall {
             Wall::Plain => renderer.set_backdrop(Backdrop::Plain),
             Wall::SeeThrough => renderer.set_backdrop(Backdrop::SeeThrough),
@@ -440,6 +441,7 @@ fn perform(shared: &Shared, output: Output) -> anyhow::Result<()> {
         stepped = now;
         if let Some(wall) = wall {
             hanging.hang(wall, &mut renderer, now);
+            sim.wall_changed();
         }
         hanging.turn(&mut renderer, now);
         sim.update(input);

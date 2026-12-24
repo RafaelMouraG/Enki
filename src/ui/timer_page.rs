@@ -20,9 +20,9 @@ use crate::{
             liquid_highlights, segmented, ClickHandler, SegmentOption, StyledExt as _,
         },
         content_viewport,
-        drops::drops,
+        drops::{drop, drops},
         format_minutes, gauge, on_model, page_padding_x, player,
-        ring::{mini_ring, ring},
+        ring::ring,
         root::{RootView, TITLEBAR_HEIGHT},
     },
 };
@@ -646,7 +646,16 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
         .w_full()
         .max_w(px(560.))
         .min_h(px(36.))
-        .px(px(4.))
+        .map(|d| {
+            // Straight on the water it would get lost in the light.
+            if tide.is_some() && liquid {
+                d.relative()
+                    .px(px(16.))
+                    .child(glass_styled("timer-footer", px(18.), true, theme))
+            } else {
+                d.px(px(4.))
+            }
+        })
         .text_size(px(12.5))
         .text_color(theme.text_muted)
         .child(
@@ -685,7 +694,12 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .child(mini_ring(goal_progress, theme.ring_track, theme.accent))
+                .child(drop(
+                    15.,
+                    goal_progress,
+                    theme.accent_text,
+                    theme.text_faint,
+                ))
                 .child(format!("{}/{goal} pomodoros", today.pomodoros)),
         );
 

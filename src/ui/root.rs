@@ -1,12 +1,18 @@
 //! The main window: title bar, sidebar and the current page.
 
-use std::{path::PathBuf, sync::Arc, time::Instant};
+use std::{
+    cell::Cell,
+    path::PathBuf,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use gpui::{
-    canvas, div, img, linear_color_stop, linear_gradient, point, prelude::*, px, AnyElement, App,
-    BoxShadow, Context, Decorations, Entity, FocusHandle, Focusable, ImageId, ImageSource,
-    MouseButton, ObjectFit, Pixels, Point, RenderImage, ResizeEdge, SharedString, Subscription,
-    Tiling, Window, WindowControlArea,
+    canvas, div, img, linear_color_stop, linear_gradient, point, prelude::*, px, Animation,
+    AnimationExt as _, AnyElement, App, BoxShadow, Context, Decorations, Entity, FocusHandle,
+    Focusable, ImageId, ImageSource, MouseButton, ObjectFit, Pixels, Point, RenderImage,
+    ResizeEdge, ScrollHandle, SharedString, Subscription, Tiling, Window, WindowControlArea,
 };
 use image::{Frame, RgbaImage};
 
@@ -20,7 +26,7 @@ use crate::{
     timer::Phase,
     ui::{
         components::StyledExt as _,
-        components::{icon, icon_button, icon_sized, WindowDrag},
+        components::{ease_out_cubic, icon, icon_button, icon_sized, WindowDrag},
         on_model, settings_page, sidebar, stats_page, tasks_page,
         text_input::{TextInput, TextInputEvent},
         timer_page,
@@ -278,6 +284,9 @@ pub struct RootView {
     /// Which dropdown in the settings page is open.
     pub open_menu: Option<SharedString>,
     pub drag: WindowDrag,
+    /// How far the current page is scrolled.
+    pub scroll: ScrollHandle,
+    scrolled_page: Page,
     /// This frame's connection to the water scene, when it's on.
     pub tide: Option<Tide>,
     water: Water,
@@ -356,6 +365,8 @@ impl RootView {
                 .flatten()
                 .map(SharedString::from),
             drag: WindowDrag::default(),
+            scroll: ScrollHandle::new(),
+            scrolled_page: Page::Timer,
             tide: None,
             water: Water::default(),
             sidebar_slide: Spring::new(sidebar_out, 1.7, 0.92),
@@ -451,9 +462,16 @@ impl RootView {
             .when(client_decorated, |d| d.child(window_controls(&theme)))
     }
 
+    /// Pages start with their name in large type. The title bar repeats it once
+    /// that has scrolled away.
     fn page_title(&self, cx: &App) -> AnyElement {
         let theme = Theme::get(cx);
         let enki = self.model.read(cx);
+        let shown = if enki.page == Page::Timer {
+            1.
+        } else {
+            ((-f32::from(self.scroll.offset().y) - 26.) / 22.).clamp(0., 1.)
+        };
         let (glyph, title): (Icon, SharedString) = match enki.page {
             Page::Timer => match enki.timer.phase() {
                 Phase::Focus => (
@@ -481,6 +499,8 @@ impl RootView {
             .text_size(px(14.))
             .font_weight(gpui::FontWeight::MEDIUM)
             .text_color(theme.text)
+            .opacity(shown)
+            .top(px(5. * (1. - shown)))
             .child(icon(glyph).text_color(theme.accent))
             .child(div().min_w_0().ellipsis_child(title))
             .into_any_element()
@@ -728,6 +748,7 @@ impl RootView {
                 media,
                 dim: with_alpha(theme.scrim, enki.settings.background_dim as f32 / 100.0),
                 scene: has_scene.then_some(px(0.)),
+                pane: None,
             }
         });
         native::glass_begin(window, theme.native_glass, backdrop);
@@ -776,6 +797,44 @@ impl RootView {
             slide.jump(slide.target);
         }
         slide.value
+    }
+}
+
+/// Brings a page in: it rises a little while fading in, glass included.
+/// Replays whenever `key` changes.
+fn entrance(key: &str, page: AnyElement, theme: &Theme) -> AnyElement {
+    let holder = div().relative().flex().flex_col().size_full();
+    if theme.reduce_motion {
+        return holder.child(page).into_any_element();
+    }
+    let shown = Rc::new(Cell::new(0.));
+    let fade = |alpha: Rc<Cell<f32>>| {
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| native::glass_fade(window, alpha.get()),
+        )
+        .absolute()
+        .size_0()
+    };
+    holder
+        .child(fade(shown.clone()))
+        .child(page)
+        .child(fade(Rc::new(Cell::new(1.))))
+        .with_animation(
+            SharedString::from(format!("page-{key}")),
+            Animation::new(Duration::from_millis(340)).with_easing(ease_out_cubic),
+            move |el, t| {
+                shown.set(t);
+                el.opacity(t).top(px(12. * (1. - t)))
+            },
+        )
+        .into_any_element()
+}
+
+fn page_key(page: Page) -> String {
+    match page {
+        Page::Settings(section) => format!("settings-{}", section.label()),
+        page => format!("{page:?}").to_lowercase(),
     }
 }
 
@@ -949,6 +1008,11 @@ impl Render for RootView {
             let enki = self.model.read(cx);
             (enki.page, enki.settings.sidebar_open)
         };
+        if page != self.scrolled_page {
+            // Every page starts at its top, with a handle of its own.
+            self.scrolled_page = page;
+            self.scroll = ScrollHandle::new();
+        }
         self.begin_glass(window, cx);
 
         let client_tiling = match window.window_decorations() {
@@ -1002,6 +1066,7 @@ impl Render for RootView {
             Page::Wrapped => wrapped_page::render(self, window, cx),
             Page::Settings(section) => settings_page::render(self, section, window, cx),
         };
+        let body = entrance(&page_key(page), body, Theme::get(cx));
         let sidebar = (slide > 0.005).then(|| {
             let hidden = sidebar_width() * (1. - slide);
             div()

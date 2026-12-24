@@ -18,21 +18,44 @@ fn caustic(p: vec2f) -> vec3f {
 
 // ---- The wall ---------------------------------------------------------------
 
+// The wall without a picture: light falls on it from the upper left.
+fn plaster(p: vec2f) -> vec3f {
+    let t = clamp(p.y / f.view.y, 0.0, 1.0);
+    let c = mix(f.air_top.rgb, f.air_low.rgb, smoothstep(0.0, 1.0, t));
+    let lamp = length((p - vec2f(f.view.x * 0.34, -f.view.y * 0.12)) / vec2f(f.view.x * 0.75, f.view.y * 0.95));
+    return c * (1.0 + 0.55 * exp(-lamp * lamp * 2.2) * (1.0 - 0.8 * f.state.w));
+}
+
 fn wall(p: vec2f, blur: f32) -> vec3f {
     if (f.backdrop_info.x > 1.5) {
         return f.scrim.rgb;
     }
+    let at = p / f.view.xy;
+    let lod = blur + f.backdrop_info.z;
+    var c: vec3f;
     if (f.backdrop_info.x > 0.5) {
-        let uv = p / f.view.xy * f.backdrop.xy + f.backdrop.zw;
-        let image = textureSampleLevel(backdrop, clamped, uv, blur + f.backdrop_info.z).rgb;
-        return mix(image, f.scrim.rgb, f.backdrop_info.y);
+        let image = textureSampleLevel(backdrop, clamped, at * f.backdrop.xy + f.backdrop.zw, lod).rgb;
+        c = mix(image, f.scrim.rgb, f.backdrop_info.y);
+    } else {
+        c = plaster(p);
     }
-    let t = clamp(p.y / f.view.y, 0.0, 1.0);
-    var c = mix(f.air_top.rgb, f.air_low.rgb, smoothstep(0.0, 1.0, t));
-    // Light falls on the wall from the upper left.
-    let lamp = length((p - vec2f(f.view.x * 0.34, -f.view.y * 0.12)) / vec2f(f.view.x * 0.75, f.view.y * 0.95));
-    c *= 1.0 + 0.55 * exp(-lamp * lamp * 2.2) * (1.0 - 0.8 * f.state.w);
+    if (f.fade.x < 0.999) {
+        var before: vec3f;
+        if (f.fade.y > 0.5) {
+            let image = textureSampleLevel(backdrop_before, clamped, at * f.backdrop_was.xy + f.backdrop_was.zw, lod).rgb;
+            before = mix(image, f.scrim.rgb, f.backdrop_info.y);
+        } else {
+            before = plaster(p);
+        }
+        c = mix(before, c, f.fade.x);
+    }
     return c;
+}
+
+// 1 with a picture on the wall, 0 without, in between while they change.
+fn pictured() -> f32 {
+    let now = step(0.5, f.backdrop_info.x) * step(f.backdrop_info.x, 1.5);
+    return mix(f.fade.y, now, f.fade.x);
 }
 
 // ---- The digits -------------------------------------------------------------
@@ -42,6 +65,11 @@ fn glyph(uv: vec2f, index: f32) -> f32 {
     let light = textureSampleLevel(glyphs, clamped, uv, layer, 0.0).r;
     let medium = textureSampleLevel(glyphs, clamped, uv, layer + 11, 0.0).r;
     return mix(light, medium, f.backdrop_info.w);
+}
+
+fn smooth_min(a: f32, b: f32, k: f32) -> f32 {
+    let h = max(k - abs(a - b), 0.0) / k;
+    return min(a, b) - h * h * k * 0.25;
 }
 
 // Distance to the nearest digit's edge in logical pixels, negative inside.
@@ -68,15 +96,25 @@ fn digits(p: vec2f) -> f32 {
         let uv = vec2f(at.x / CELL.z, 1.0 - at.y / CELL.w);
         var d = glyph(uv, slot.y);
         if (slot.z < 1.0) {
-            // Melt: blend the two shapes' distances, swollen on the way so thin
-            // strokes stay connected.
+            // The ink runs: new strokes grow out of the old ones, which drain
+            // away, and it never leaves the strokes of the two digits.
             let t = slot.z * slot.z * (3.0 - 2.0 * slot.z);
-            d = mix(glyph(uv, slot.x), d, t) - 0.045 * sin(PI * t);
+            let loose = sin(PI * t);
+            let before = glyph(uv, slot.x);
+            let reached = mix(before, d, t) - 0.062 * loose;
+            let strokes = smooth_min(before, d, 0.002 + 0.06 * loose);
+            d = -smooth_min(-reached, -strokes, 0.002 + 0.07 * loose);
         }
         d += (1.0 - extra.x) * 0.075;
         nearest = min(nearest, d);
     }
     return nearest * em;
+}
+
+// Darkness of the digits' shadow; offset and softness are in ems.
+fn shadow_at(p: vec2f, offset: vec2f, soft: vec2f) -> f32 {
+    let em = f.digits.z;
+    return f.digits.w * (1.0 - smoothstep(soft.x * em, soft.y * em, digits(p - offset * em)));
 }
 
 fn coverage(distance: f32) -> f32 {
@@ -152,8 +190,7 @@ fn with_digits(p: vec2f, behind: vec3f) -> vec3f {
     let d = digits(p);
     var c = behind;
     // Contact shadow on the wall.
-    let shadow = digits(p - vec2f(3.0, 9.0));
-    c *= 1.0 - 0.42 * f.digits.w * (1.0 - smoothstep(-8.0, 30.0, shadow)) * mix(1.0, 0.35, f.state.w);
+    c *= 1.0 - 0.42 * shadow_at(p, vec2f(0.014, 0.042), vec2f(-0.037, 0.14)) * mix(1.0, 0.35, f.state.w);
     if (d < 2.0) {
         c = mix(c, digit_color(p, d), coverage(d) * f.digits.w);
     }
@@ -300,10 +337,10 @@ fn wet(p: vec2f) -> vec3f {
 
     // The wall, dimmed and tinted by the water in front of it.
     var c = tone * (0.84 + 0.62 * (shafts - 1.0) * exp(-depth / 640.0) * smoothstep(0.0, 60.0, depth));
-    if (f.backdrop_info.x > 0.5 && f.backdrop_info.x < 1.5) {
-        let image = wall(seen, 0.6);
+    let picture = pictured();
+    if (picture > 0.004) {
         let through = exp(-(1.0 - f.shallow.rgb) * (0.7 + depth / 260.0));
-        c = c * 0.62 + image * through * 1.25;
+        c = mix(c, c * 0.62 + wall(seen, 0.6) * through * 1.25, picture);
     }
     let gain = mix(0.52, 0.20, f.state.w);
     c += f.glow.rgb * tone * (light - 1.0) * fade * gain;
@@ -314,9 +351,8 @@ fn wet(p: vec2f) -> vec3f {
     // waterline like a straw in a glass.
     if (f.digits.w > 0.004) {
         let mid = (edge.front + edge.back) * 0.5;
-        let at = vec2f(f.digits.x + (p.x - f.digits.x) / 1.045, mid + (p.y - mid) / 1.03) + bend * 0.7 + ice.shift * 0.10;
-        let shadow = digits(at - vec2f(4.0, 12.0));
-        c *= 1.0 - 0.40 * f.digits.w * (1.0 - smoothstep(-10.0, 38.0, shadow)) * mix(1.0, 0.4, f.state.w);
+        let at = vec2f(f.digits.x + (p.x - f.digits.x) / 1.045, mid + (p.y - mid) / 1.03) + (bend * 0.7 + ice.shift * 0.10) * min(f.digits.z / 160.0, 1.0);
+        c *= 1.0 - 0.40 * shadow_at(at, vec2f(0.018, 0.055), vec2f(-0.046, 0.175)) * mix(1.0, 0.4, f.state.w);
         let d = digits(at);
         if (d < 2.0) {
             let absorbed = exp(-(1.0 - f.shallow.rgb) * (0.10 + depth / 640.0));
@@ -409,7 +445,7 @@ fn opacity(p: vec2f, c: vec3f, upper: f32) -> f32 {
     }
     let water = smoothstep(upper - 1.0, upper + 1.0, p.y) * mix(0.80, 0.94, f.state.x);
     let ink = coverage(digits(p)) * f.digits.w;
-    let shade = 0.30 * f.digits.w * (1.0 - smoothstep(-8.0, 30.0, digits(p - vec2f(3.0, 9.0))));
+    let shade = 0.30 * shadow_at(p, vec2f(0.014, 0.042), vec2f(-0.037, 0.14));
     let lit = clamp(luma(abs(c - f.scrim.rgb)) * 1.6, 0.0, 0.9);
     return max(max(water, ink), max(shade, max(lit, f.backdrop_info.y)));
 }

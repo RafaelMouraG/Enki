@@ -13,7 +13,7 @@ use crate::{
     scene::{GaugeBox, Tank, GAUGE_MINUTES},
     state::Enki,
     theme::{tabular_font, with_alpha, Theme},
-    ui::water::Tide,
+    ui::{components::glass_styled, water::Tide},
 };
 
 /// Width of the strip that shows the scale and can be dragged.
@@ -54,6 +54,7 @@ pub fn gauge(
         gpui::black()
     };
     let strength = if held || hovered { 0.85 } else { 0.42 };
+    let model_minutes = model.read(cx).settings.focus_minutes;
 
     let tide = tide.clone();
     let model = model.clone();
@@ -145,12 +146,36 @@ pub fn gauge(
     )
     .size_full();
 
+    let level = tank.y_for(model_minutes as f32);
+    let hint = (hovered && !held).then(|| {
+        div()
+            .absolute()
+            .right(px(FLOAT_X + 16.))
+            .top(px(level - 14.))
+            .flex()
+            .items_center()
+            .h(px(28.))
+            .px(px(12.))
+            .rounded_full()
+            .whitespace_nowrap()
+            .text_size(px(12.5))
+            .text_color(theme.text)
+            .map(|d| {
+                if theme.liquid() {
+                    d.child(glass_styled("gauge-hint", px(14.), true, theme))
+                } else {
+                    d.bg(theme.popover)
+                }
+            })
+            .child(div().relative().child("Arraste"))
+    });
     div()
         .absolute()
         .top_0()
         .bottom_0()
         .right_0()
         .w(px(WIDTH))
+        .children(hint)
         .child(strip)
         .into_any_element()
 }

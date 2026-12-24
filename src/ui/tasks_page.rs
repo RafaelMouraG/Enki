@@ -15,7 +15,9 @@ use crate::{
         components::{
             button, card, icon, icon_sized, page_title, section_label, ButtonKind, SurfaceExt as _,
         },
-        content_viewport, on_model, page_padding_x,
+        content_viewport,
+        drops::drops,
+        on_model, page_padding_x,
         root::RootView,
     },
 };
@@ -107,10 +109,10 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
                     theme.text_muted
                 })
                 .child(icon_sized(
-                    Icon::Tomato,
+                    Icon::DropFill,
                     px(13.),
                     if new_estimate > 1 {
-                        theme.accent
+                        theme.accent_text
                     } else {
                         theme.text_faint
                     },
@@ -285,7 +287,7 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
                 .into_any_element();
         }
 
-        let estimate = {
+        let estimate_buttons = (!task.done).then(|| {
             let (dec_id, inc_id) = (id.clone(), id.clone());
             let small = |suffix: &str, glyph: Icon| {
                 div()
@@ -293,7 +295,7 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(20.))
+                    .size(px(22.))
                     .rounded(radius::SM)
                     .cursor_pointer()
                     .invisible()
@@ -305,46 +307,58 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(px(2.))
-                .map(|d| {
-                    if task.done {
-                        d.child(div().size(px(20.)))
-                    } else {
-                        d.child(
-                            small("dec", Icon::Minus).on_click(on_model(&model, move |m, cx| {
-                                m.adjust_estimate(&dec_id, -1, cx)
-                            })),
-                        )
-                    }
-                })
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .px(px(4.))
-                        .text_size(px(12.5))
-                        .font(crate::theme::tabular_font())
-                        .text_color(if task.pomodoros >= task.estimate {
-                            theme.rest
-                        } else {
-                            theme.text_muted
-                        })
-                        .child(icon_sized(Icon::Tomato, px(13.), theme.text_faint))
-                        .child(format!("{}/{}", task.pomodoros, task.estimate)),
+                    small("dec", Icon::Minus).on_click(on_model(&model, move |m, cx| {
+                        m.adjust_estimate(&dec_id, -1, cx)
+                    })),
                 )
-                .map(|d| {
-                    if task.done {
-                        d.child(div().size(px(20.)))
-                    } else {
-                        d.child(
-                            small("inc", Icon::Plus).on_click(on_model(&model, move |m, cx| {
-                                m.adjust_estimate(&inc_id, 1, cx)
-                            })),
-                        )
-                    }
-                })
+                .child(
+                    small("inc", Icon::Plus).on_click(on_model(&model, move |m, cx| {
+                        m.adjust_estimate(&inc_id, 1, cx)
+                    })),
+                )
+        });
+        // One drop per estimated pomodoro, or a single one filling up when
+        // there are too many to count at a glance.
+        let reached = task.pomodoros >= task.estimate;
+        let color = if reached {
+            theme.rest
+        } else {
+            theme.accent_text
         };
+        let estimate = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_end()
+            .gap(px(8.))
+            .map(|d| {
+                let share = task.pomodoros as f32 / task.estimate.max(1) as f32;
+                if task.estimate <= 6 && !compact {
+                    d.child(drops(
+                        task.estimate,
+                        task.pomodoros as f32,
+                        14.,
+                        color,
+                        &theme,
+                    ))
+                } else {
+                    d.child(drops(1, share, 14., color, &theme))
+                }
+            })
+            .child(
+                div()
+                    .min_w(px(26.))
+                    .text_right()
+                    .text_size(px(12.5))
+                    .font(crate::theme::tabular_font())
+                    .text_color(if reached {
+                        theme.rest
+                    } else {
+                        theme.text_muted
+                    })
+                    .child(format!("{}/{}", task.pomodoros, task.estimate)),
+            );
 
         let focus_button = (!task.done).then(|| {
             let id = id.clone();
@@ -493,27 +507,19 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
             .when(selected, |d| d.bg(theme.accent_soft.opacity(0.45)))
             .child(check)
             .child(title_slot)
-            .child(estimate)
-            .when(!compact || focus_button.is_some(), |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .justify_center()
-                        .when(!compact, |d| d.w(px(92.)))
-                        .children(focus_button),
-                )
-            })
             .child(
                 div()
                     .flex()
                     .flex_none()
                     .items_center()
                     .gap(px(2.))
-                    .children(reorder)
+                    .child(delete)
                     .children(edit_button)
-                    .child(delete),
+                    .children(reorder)
+                    .children(estimate_buttons),
             )
+            .children(focus_button)
+            .child(estimate)
             .into_any_element()
     };
 
@@ -572,6 +578,7 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
         .id("tasks-page")
         .size_full()
         .overflow_y_scroll()
+        .track_scroll(&view.scroll)
         .child(
             div()
                 .flex()

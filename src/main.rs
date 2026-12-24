@@ -57,6 +57,16 @@ fn takes_focus() -> bool {
     true
 }
 
+/// Where debug scripts open windows: the last pixels of the screen, so they
+/// don't cover what the user is doing.
+fn out_of_the_way(cx: &App) -> gpui::Point<gpui::Pixels> {
+    cx.primary_display()
+        .map_or(point(px(0.), px(0.)), |display| {
+            let area = display.bounds();
+            point(area.right() - px(2.), area.top() + px(60.))
+        })
+}
+
 fn background_appearance(cx: &App) -> WindowBackgroundAppearance {
     if Theme::get(cx).native_backdrop {
         // The native backdrop (Liquid Glass or video player) sits under GPUI's view.
@@ -82,7 +92,10 @@ pub fn sync_window_backgrounds(cx: &mut App) {
 }
 
 fn open_main_window(cx: &mut App) -> Option<WindowHandle<RootView>> {
-    let bounds = Bounds::centered(None, size(px(1080.), px(720.)), cx);
+    let mut bounds = Bounds::centered(None, size(px(1080.), px(720.)), cx);
+    if !takes_focus() {
+        bounds.origin = out_of_the_way(cx);
+    }
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
@@ -131,7 +144,7 @@ pub fn show_main_window(cx: &mut App) {
 fn open_mini_window(cx: &mut App, previous_bounds: Option<WindowBounds>) {
     let on_top = state::model(cx).read(cx).settings.mini_on_top;
     let window_bounds = previous_bounds.unwrap_or_else(|| {
-        let mini_size = size(px(300.), px(84.));
+        let mini_size = size(px(ui::mini::WIDTH), px(ui::mini::HEIGHT));
         // Top-right corner of the main display, below the menu bar.
         let origin = cx
             .primary_display()
@@ -143,6 +156,11 @@ fn open_mini_window(cx: &mut App, previous_bounds: Option<WindowBounds>) {
                 )
             })
             .unwrap_or(point(px(80.), px(80.)));
+        let origin = if takes_focus() {
+            origin
+        } else {
+            out_of_the_way(cx)
+        };
         WindowBounds::Windowed(Bounds::new(origin, mini_size))
     });
     let options = WindowOptions {
@@ -168,7 +186,7 @@ fn open_mini_window(cx: &mut App, previous_bounds: Option<WindowBounds>) {
             native::glass_cleanup(window);
             true
         });
-        cx.new(|cx| MiniView::new(model, cx))
+        cx.new(|cx| MiniView::new(model, window, cx))
     }) {
         Ok(handle) => cx.global_mut::<Windows>().mini = Some(handle),
         Err(err) => eprintln!("enki: could not open mini window: {err:#}"),

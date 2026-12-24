@@ -211,6 +211,7 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
         .id("wrapped-page")
         .size_full()
         .overflow_y_scroll()
+        .track_scroll(&view.scroll)
         .child(
             div()
                 .flex()

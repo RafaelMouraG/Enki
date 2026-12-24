@@ -131,6 +131,8 @@ pub struct Simulation {
     pointer: Option<(f32, f32)>,
     pointer_speed: (f32, f32),
     pub pointer_presence: Spring,
+    /// 0 right after the background changed, 1 once only the new one shows.
+    pub wall_fade: Spring,
     /// How hard it rains, 0..=1, and how long it has.
     pub rain: Spring,
     pub rain_time: f32,
@@ -172,6 +174,7 @@ impl Simulation {
             pointer: None,
             pointer_speed: (0.0, 0.0),
             pointer_presence: Spring::new(0.0, 2.0, 1.0),
+            wall_fade: Spring::new(1.0, 0.55, 1.0),
             rain: Spring::new(0.0, 0.4, 1.0),
             rain_time: 0.0,
             since_drip: 0.0,
@@ -254,6 +257,12 @@ impl Simulation {
         }
     }
 
+    /// The background changed; the new one fades in.
+    pub fn wall_changed(&mut self) {
+        self.wall_fade.jump(0.0);
+        self.wall_fade.target = 1.0;
+    }
+
     /// No waves or drops: motion is off, or the water is ice.
     fn still(&self) -> bool {
         self.input.reduce_motion || self.frost.value > 0.5
@@ -329,6 +338,7 @@ impl Simulation {
             && self.gauge_opacity.settled(0.002)
             && self.grab.settled(0.002)
             && self.rain.settled(0.002)
+            && self.wall_fade.settled(0.002)
             && self.flow.settled(0.002)
             && self.flash < 0.004
             && !clock_moving
@@ -386,6 +396,7 @@ impl Simulation {
         self.swell.step(dt);
         self.calm.step(dt);
         self.rain.step(dt);
+        self.wall_fade.step(dt);
         self.rain_time = (self.rain_time + dt) % 600.0;
         self.pointer_presence.target = if self.pointer.is_some() { 1.0 } else { 0.0 };
         self.pointer_presence.step(dt);

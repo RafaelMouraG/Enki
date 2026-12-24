@@ -50,6 +50,8 @@ pub struct Backdrop<'a> {
     pub dim: Hsla,
     /// Adds a layer for the water scene, with this corner radius.
     pub scene: Option<Pixels>,
+    /// A sheet of glass under the scene, showing what's behind the window.
+    pub pane: Option<GlassStyle>,
 }
 
 /// A `CAMetalLayer` for another thread to draw into.
@@ -88,6 +90,8 @@ mod fallback {
     pub fn glass_begin(_: &Window, _: bool, _: Option<Backdrop>) {}
 
     pub fn glass_place(_: &Window, _: SharedString, _: Bounds<Pixels>, _: &GlassStyle) {}
+
+    pub fn glass_fade(_: &Window, _: f32) {}
 
     pub fn glass_end(_: &Window) {}
 
@@ -583,6 +587,7 @@ mod mac {
         view: Id,
         frame: CGRect,
         style: GlassStyle,
+        alpha: f32,
         hidden: bool,
     }
 
@@ -593,12 +598,15 @@ mod mac {
         animated: Option<AnimatedBackdrop>,
         video: Option<VideoBackdrop>,
         dim_view: Option<Id>,
+        pane: Option<(Id, GlassStyle)>,
         scene: Option<SceneView>,
         color: Option<Hsla>,
         dim: Option<Hsla>,
         media_key: Option<MediaKey>,
         surfaces: HashMap<SharedString, Surface>,
         seen: HashSet<SharedString>,
+        /// Opacity of the surfaces placed from here on.
+        fade: f32,
     }
 
     impl Default for Host {
@@ -610,12 +618,14 @@ mod mac {
                 animated: None,
                 video: None,
                 dim_view: None,
+                pane: None,
                 scene: None,
                 color: None,
                 dim: None,
                 media_key: None,
                 surfaces: HashMap::new(),
                 seen: HashSet::new(),
+                fade: 1.,
             }
         }
     }
@@ -842,6 +852,7 @@ mod mac {
                 ..Host::default()
             });
             host.seen.clear();
+            host.fade = 1.;
             if !glass_active && !host.surfaces.is_empty() {
                 for surface in host.surfaces.drain().map(|(_, s)| s) {
                     unsafe { remove(surface.view) };
@@ -854,6 +865,9 @@ mod mac {
                 unsafe {
                     teardown_media(host);
                     teardown_scene(host);
+                    if let Some((view, _)) = host.pane.take() {
+                        remove(view);
+                    }
                     if let Some(view) = host.color_view.take() {
                         remove(view);
                     }
@@ -888,13 +902,6 @@ mod mac {
             let _: () = msg_send![actions, setObject: null forKey: nsstring(key)];
         }
         let _: () = msg_send![layer, setActions: actions];
-        let corner = f32::from(corner) as f64;
-        if corner > 0. {
-            let _: () = msg_send![layer, setCornerRadius: corner];
-            let _: () = msg_send![layer, setCornerCurve: nsstring("continuous")];
-            let _: () = msg_send![layer, setMasksToBounds: YES];
-        }
-
         let view: Id = msg_send![class!(NSView), alloc];
         let view: Id = msg_send![view, initWithFrame: frame];
         let _: () =
@@ -902,6 +909,14 @@ mod mac {
         // `setLayer:` first makes AppKit host this layer instead of its own.
         let _: () = msg_send![view, setLayer: layer];
         let _: () = msg_send![view, setWantsLayer: YES];
+        let corner = f32::from(corner) as f64;
+        if corner > 0. {
+            // On the view as well: AppKit turns the layer's clipping off again
+            // for views that don't ask for it.
+            let _: () = msg_send![view, setClipsToBounds: YES];
+            let _: () = msg_send![layer, setCornerRadius: corner];
+            let _: () = msg_send![layer, setMasksToBounds: YES];
+        }
         SceneView {
             view,
             layer,
@@ -921,6 +936,9 @@ mod mac {
     unsafe fn teardown(mut host: Host) {
         teardown_media(&mut host);
         teardown_scene(&mut host);
+        if let Some((view, _)) = host.pane.take() {
+            remove(view);
+        }
         if let Some(view) = host.color_view.take() {
             remove(view);
         }
@@ -973,7 +991,8 @@ mod mac {
             }
         }
 
-        let had_scene = host.scene.is_some();
+        let under = (host.scene.is_some(), host.pane.is_some());
+        sync_pane(host, gpui, backdrop.pane.as_ref());
         match backdrop.scene {
             Some(corner) => {
                 let scene = host
@@ -986,7 +1005,7 @@ mod mac {
             }
             None => teardown_scene(host),
         }
-        if media_changed || host.scene.is_some() != had_scene {
+        if media_changed || (host.scene.is_some(), host.pane.is_some()) != under {
             // New views land right under GPUI's; put the scene and the glass
             // back above them, in that order.
             let parent: Id = msg_send![gpui, superview];
@@ -997,6 +1016,28 @@ mod mac {
             }
         }
         media_changed
+    }
+
+    unsafe fn sync_pane(host: &mut Host, gpui: Id, style: Option<&GlassStyle>) {
+        let current = host.pane.as_ref().map(|(_, style)| style);
+        if current == style {
+            return;
+        }
+        if let Some((view, _)) = host.pane.take() {
+            remove(view);
+        }
+        let (Some(style), Some(class)) = (style, glass_class()) else {
+            return;
+        };
+        let parent: Id = msg_send![gpui, superview];
+        let view: Id = msg_send![class, alloc];
+        let view: Id = msg_send![view, initWithFrame: bounds_of(parent)];
+        let _: () =
+            msg_send![view, setAutoresizingMask: NS_VIEW_WIDTH_SIZABLE | NS_VIEW_HEIGHT_SIZABLE];
+        apply_glass_style(view, style);
+        let _: () =
+            msg_send![parent, addSubview: view positioned: NS_WINDOW_BELOW relativeTo: gpui];
+        host.pane = Some((view, style.clone()));
     }
 
     unsafe fn install_static_image(host: &mut Host, gpui: Id, path: &Path) {
@@ -1216,6 +1257,22 @@ mod mac {
         host.dim_view = Some(fill_view(gpui));
     }
 
+    unsafe fn apply_glass_style(view: Id, style: &GlassStyle) {
+        let _: () = msg_send![view, setCornerRadius: f32::from(style.radius) as f64];
+        let tint = style.tint.map(|c| nscolor(c)).unwrap_or(NIL);
+        let _: () = msg_send![view, setTintColor: tint];
+        // NSGlassEffectViewStyleRegular = 0, Clear = 1.
+        let _: () = msg_send![view, setStyle: style.clear as isize];
+        // Follow the app's scheme, which can differ from the system's.
+        let name = if style.dark {
+            "NSAppearanceNameDarkAqua"
+        } else {
+            "NSAppearanceNameAqua"
+        };
+        let appearance: Id = msg_send![class!(NSAppearance), appearanceNamed: nsstring(name)];
+        let _: () = msg_send![view, setAppearance: appearance];
+    }
+
     /// Puts a glass surface under `bounds` (window coordinates) for this frame.
     pub fn glass_place(
         window: &Window,
@@ -1255,9 +1312,14 @@ mod mac {
                             clear: false,
                             dark: false,
                         },
+                        alpha: 1.,
                         hidden: false,
                     }
                 });
+                if surface.alpha != host.fade {
+                    let _: () = msg_send![surface.view, setAlphaValue: host.fade as f64];
+                    surface.alpha = host.fade;
+                }
                 if surface.frame != frame {
                     let _: () = msg_send![surface.view, setFrame: frame];
                     surface.frame = frame;
@@ -1267,24 +1329,24 @@ mod mac {
                     surface.hidden = false;
                 }
                 if surface.style != *style {
-                    let _: () = msg_send![surface.view, setCornerRadius: f32::from(style.radius) as f64];
-                    let tint = style.tint.map(|c| nscolor(c)).unwrap_or(NIL);
-                    let _: () = msg_send![surface.view, setTintColor: tint];
-                    // NSGlassEffectViewStyleRegular = 0, Clear = 1.
-                    let _: () = msg_send![surface.view, setStyle: style.clear as isize];
-                    // Follow the app's scheme, which can differ from the system's.
-                    let name = if style.dark {
-                        "NSAppearanceNameDarkAqua"
-                    } else {
-                        "NSAppearanceNameAqua"
-                    };
-                    let appearance: Id =
-                        msg_send![class!(NSAppearance), appearanceNamed: nsstring(name)];
-                    let _: () = msg_send![surface.view, setAppearance: appearance];
+                    apply_glass_style(surface.view, style);
                     surface.style = style.clone();
                 }
             }
             host.seen.insert(key);
+        });
+    }
+
+    /// Opacity for the surfaces placed after this call, until the next one:
+    /// GPUI's own `opacity` doesn't reach native views.
+    pub fn glass_fade(window: &Window, alpha: f32) {
+        let Some(gpui) = gpui_view(window) else {
+            return;
+        };
+        HOSTS.with_borrow_mut(|hosts| {
+            if let Some(host) = hosts.get_mut(&(gpui as usize)) {
+                host.fade = alpha.clamp(0., 1.);
+            }
         });
     }
 

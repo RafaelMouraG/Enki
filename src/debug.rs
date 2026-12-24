@@ -104,8 +104,8 @@ pub fn render_scene() -> bool {
             }),
             gauge: options
                 .contains_key("gauge")
-                .then(|| crate::scene::GaugeBox {
-                    x: w - 62.,
+                .then_some(crate::scene::GaugeBox {
+                    x: w - 68.,
                     grabbed: false,
                 }),
             calm: number("calm", 0.),
@@ -207,6 +207,12 @@ fn with_main(cx: &mut AsyncApp, f: impl FnOnce(&mut Window, &mut App)) {
     }
 }
 
+fn with_mini(cx: &mut AsyncApp, f: impl FnOnce(&mut Window, &mut App)) {
+    if let Some(handle) = cx.update(|cx| crate::mini_window_handle(cx)).ok().flatten() {
+        cx.update_window(handle, |_, window, cx| f(window, cx)).ok();
+    }
+}
+
 /// Goes through the platform's own event handlers. The window isn't borrowed
 /// while the event runs, as with real input.
 fn send(cx: &mut AsyncApp, kind: Pointer, at: Point<Pixels>) {
@@ -292,6 +298,9 @@ async fn run(command: &str, pointer: &mut Point<Pixels>, cx: &mut AsyncApp) {
         "park" => with_main(cx, |window, _| native::park_window(window)),
         "mini" => {
             cx.update(crate::toggle_mini_window).ok();
+            if quiet() {
+                with_mini(cx, |window, _| native::park_window(window));
+            }
         }
         "elapsed" => {
             let seconds = number(0) as u64;
@@ -301,12 +310,7 @@ async fn run(command: &str, pointer: &mut Point<Pixels>, cx: &mut AsyncApp) {
             .ok();
         }
         "shot" => with_main(cx, |window, _| shoot(window, rest)),
-        "shotmini" => {
-            if let Some(handle) = cx.update(|cx| crate::mini_window_handle(cx)).ok().flatten() {
-                cx.update_window(handle, |_, window, _| shoot(window, rest))
-                    .ok();
-            }
-        }
+        "shotmini" => with_mini(cx, |window, _| shoot(window, rest)),
         "rec" => {
             let mut words = rest.split_whitespace();
             let dir = words.next().unwrap_or_default().to_string();

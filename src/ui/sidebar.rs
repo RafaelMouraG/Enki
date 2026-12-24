@@ -11,10 +11,13 @@ use crate::{
     theme::{mix_hsla, radius, sidebar_width, with_alpha, Theme},
     ui::{
         components::{
-            ease_out_cubic, glass, glass_shadow, hover_track, icon, icon_button, icon_button_sized,
-            icon_sized, liquid_highlights, StyledExt as _,
+            ease_out_cubic, glass, hover_track, icon, icon_button, icon_button_sized,
+            StyledExt as _,
         },
-        on_model, player,
+        drops::drop,
+        on_model,
+        pill::{pill, Pill},
+        player,
         root::{RootView, TITLEBAR_HEIGHT, TRAFFIC_LIGHTS_WIDTH},
     },
 };
@@ -95,87 +98,37 @@ pub fn render(
         .into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn nav_item(
-    id: impl Into<SharedString>,
+/// One row of navigation. The highlight behind the selected one is the
+/// group's [`Pill`].
+struct NavItem {
+    id: SharedString,
     glyph: Icon,
-    label: impl Into<SharedString>,
+    label: SharedString,
     trailing: Option<SharedString>,
-    selected: bool,
+    /// Place in the group when it's the current page.
+    selected: Option<usize>,
+}
+
+fn nav_item(
+    item: NavItem,
+    highlight: &Pill,
     theme: &Theme,
     window: &mut Window,
     cx: &mut App,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let id: SharedString = id.into();
-    let label: SharedString = label.into();
+    let NavItem {
+        id,
+        glyph,
+        label,
+        trailing,
+        selected,
+    } = item;
     let track = hover_track(id.clone(), theme.reduce_motion, window, cx);
-
-    let text = theme.text;
-    let muted = theme.text_muted;
-    let faint = theme.text_faint;
-    let is_dark = theme.is_dark;
-    let selected_bg = theme.selected_bg;
-    let hover_bg = with_alpha(gpui::white(), if is_dark { 0.1 } else { 0.65 });
+    let (text, muted, faint) = (theme.text, theme.text_muted, theme.text_faint);
+    let hover_bg = with_alpha(gpui::white(), if theme.is_dark { 0.08 } else { 0.42 });
     let rest_bg = with_alpha(gpui::white(), 0.0);
-    let rest_border = with_alpha(
-        if is_dark {
-            gpui::white()
-        } else {
-            gpui::black()
-        },
-        0.0,
-    );
-    let hover_border = with_alpha(
-        if is_dark {
-            gpui::white()
-        } else {
-            gpui::black()
-        },
-        if is_dark { 0.2 } else { 0.1 },
-    );
-
-    if selected {
-        return div()
-            .id(id)
-            .relative()
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .h(px(34.))
-            .px(px(12.))
-            .rounded_full()
-            .border_1()
-            .cursor_pointer()
-            .text_size(px(14.))
-            .bg(selected_bg)
-            .border_color(with_alpha(
-                if is_dark {
-                    gpui::white()
-                } else {
-                    gpui::black()
-                },
-                if is_dark { 0.18 } else { 0.08 },
-            ))
-            .text_color(text)
-            .font_weight(FontWeight::MEDIUM)
-            .shadow(glass_shadow(is_dark, 0.2, 0.0))
-            .on_click(on_click)
-            .child(liquid_highlights(px(17.), is_dark, 0.75, 0.0))
-            .child(div().relative().child(icon(glyph).text_color(text)))
-            .child(div().relative().flex_1().min_w_0().ellipsis_child(label))
-            .when_some(trailing, |d, t| {
-                d.child(
-                    div()
-                        .relative()
-                        .text_size(px(12.))
-                        .text_color(muted)
-                        .font(crate::theme::tabular_font())
-                        .child(t),
-                )
-            })
-            .into_any_element();
-    }
+    let is_selected = selected.is_some();
 
     let visual = track.animate(
         div()
@@ -184,38 +137,25 @@ fn nav_item(
             .items_center()
             .gap(px(10.))
             .size_full()
-            .px(px(12.))
+            .px(px(13.))
             .rounded_full()
-            .border_1()
-            .text_size(px(14.)),
+            .text_size(px(14.))
+            .text_color(text)
+            .when(is_selected, |d| d.font_weight(FontWeight::MEDIUM)),
         220,
         ease_out_cubic,
         move |d, t| {
-            let tc = t.clamp(0.0, 1.0);
-            let glyph_color = mix_hsla(muted, text, tc);
-            d.bg(mix_hsla(rest_bg, hover_bg, tc))
-                .border_color(mix_hsla(rest_border, hover_border, tc))
-                .text_color(text)
-                .shadow(glass_shadow(is_dark, 0.0, tc * 0.7))
-                .when(tc > 0.01, |d| {
-                    d.child(liquid_highlights(px(17.), is_dark, 0.0, tc * 0.85))
-                })
-                .child(div().relative().child(icon(glyph).text_color(glyph_color)))
-                .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_w_0()
-                        .ellipsis_child(label.clone()),
-                )
-                .when_some(trailing.clone(), |d, trail| {
+            let tc = if is_selected { 1.0 } else { t.clamp(0.0, 1.0) };
+            d.when(!is_selected, |d| d.bg(mix_hsla(rest_bg, hover_bg, tc)))
+                .child(icon(glyph).text_color(mix_hsla(muted, text, tc)))
+                .child(div().flex_1().min_w_0().ellipsis_child(label.clone()))
+                .when_some(trailing.clone(), |d, trailing| {
                     d.child(
                         div()
-                            .relative()
                             .text_size(px(12.))
                             .text_color(mix_hsla(faint, muted, tc))
                             .font(crate::theme::tabular_font())
-                            .child(trail),
+                            .child(trailing),
                     )
                 })
         },
@@ -223,11 +163,13 @@ fn nav_item(
 
     div()
         .id(id)
+        .relative()
         .h(px(34.))
         .rounded_full()
         .cursor_pointer()
         .on_hover(track.on_hover())
         .on_click(on_click)
+        .children(selected.map(|ix| highlight.mark(ix)))
         .child(visual)
         .into_any_element()
 }
@@ -249,60 +191,48 @@ fn main_nav(view: &mut RootView, window: &mut Window, cx: &mut Context<RootView>
         )
     };
 
-    let nav_timer = nav_item(
-        "nav-timer",
-        Icon::Timer,
-        "Timer",
-        running_clock,
-        page == Page::Timer,
-        &theme,
-        window,
-        cx,
-        on_model(&model, |m, cx| m.navigate(Page::Timer, cx)),
-    );
-    let nav_tasks = nav_item(
-        "nav-tasks",
-        Icon::ListChecks,
-        "Tarefas",
-        (open_count > 0).then(|| open_count.to_string().into()),
-        page == Page::Tasks,
-        &theme,
-        window,
-        cx,
-        on_model(&model, |m, cx| m.navigate(Page::Tasks, cx)),
-    );
-    let nav_stats = nav_item(
-        "nav-stats",
-        Icon::Chart,
-        "Estatísticas",
-        None,
-        page == Page::Stats,
-        &theme,
-        window,
-        cx,
-        on_model(&model, |m, cx| m.navigate(Page::Stats, cx)),
-    );
-    let nav_wrapped = nav_item(
-        "nav-wrapped",
-        Icon::Music,
-        "Wrapped",
-        None,
-        page == Page::Wrapped,
-        &theme,
-        window,
-        cx,
-        on_model(&model, |m, cx| m.navigate(Page::Wrapped, cx)),
-    );
-
+    let highlight = pill("nav", window, cx);
+    let pages = [
+        (
+            Page::Timer,
+            "nav-timer",
+            Icon::Timer,
+            "Timer",
+            running_clock,
+        ),
+        (
+            Page::Tasks,
+            "nav-tasks",
+            Icon::ListChecks,
+            "Tarefas",
+            (open_count > 0).then(|| open_count.to_string().into()),
+        ),
+        (Page::Stats, "nav-stats", Icon::Chart, "Estatísticas", None),
+        (Page::Wrapped, "nav-wrapped", Icon::Music, "Wrapped", None),
+    ];
+    let items: Vec<AnyElement> = pages
+        .into_iter()
+        .enumerate()
+        .map(|(ix, (to, id, glyph, label, trailing))| {
+            let item = NavItem {
+                id: id.into(),
+                glyph,
+                label: label.into(),
+                trailing,
+                selected: (page == to).then_some(ix),
+            };
+            let go = on_model(&model, move |m, cx| m.navigate(to, cx));
+            nav_item(item, &highlight, &theme, window, cx, go)
+        })
+        .collect();
     let nav = div()
+        .relative()
         .flex()
         .flex_col()
         .gap(px(2.))
-        .px(px(10.))
-        .child(nav_timer)
-        .child(nav_tasks)
-        .child(nav_stats)
-        .child(nav_wrapped);
+        .mx(px(10.))
+        .child(highlight.highlight(px(17.), &theme))
+        .children(items);
 
     let add_task_btn = {
         let model = model.clone();
@@ -494,16 +424,13 @@ fn main_nav(view: &mut RootView, window: &mut Window, cx: &mut Context<RootView>
         .gap(px(10.))
         .h(px(52.))
         .px(px(16.))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(24.))
-                .rounded_full()
-                .bg(theme.accent_soft)
-                .child(icon_sized(Icon::Tomato, px(14.), theme.accent_text)),
-        )
+        // Fills up towards the day's goal.
+        .child(drop(
+            22.,
+            today.pomodoros as f32 / goal as f32,
+            theme.accent_text,
+            theme.text_faint,
+        ))
         .child(
             div()
                 .flex_1()
@@ -549,41 +476,41 @@ fn settings_nav(view: &mut RootView, window: &mut Window, cx: &mut Context<RootV
         SettingsSection::Notifications => Icon::Bell,
         SettingsSection::Shortcuts => Icon::Keyboard,
     };
-    let back = div().mb(px(12.)).child(nav_item(
-        "settings-back",
-        Icon::ArrowLeft,
-        "Voltar",
-        None,
-        false,
-        &theme,
-        window,
-        cx,
-        on_model(&model, |m, cx| m.navigate(Page::Timer, cx)),
-    ));
+    let highlight = pill("settings-nav", window, cx);
+    let back = NavItem {
+        id: "settings-back".into(),
+        glyph: Icon::ArrowLeft,
+        label: "Voltar".into(),
+        trailing: None,
+        selected: None,
+    };
+    let leave = on_model(&model, |m, cx| m.navigate(Page::Timer, cx));
+    let back = div()
+        .mb(px(12.))
+        .child(nav_item(back, &highlight, &theme, window, cx, leave));
     let items: Vec<AnyElement> = SettingsSection::ALL
         .into_iter()
-        .map(|section| {
-            nav_item(
-                SharedString::from(format!("settings-{}", section.label())),
-                glyph(section),
-                section.label(),
-                None,
-                section == current,
-                &theme,
-                window,
-                cx,
-                on_model(&model, move |m, cx| {
-                    m.navigate(Page::Settings(section), cx)
-                }),
-            )
+        .enumerate()
+        .map(|(ix, section)| {
+            let item = NavItem {
+                id: format!("settings-{}", section.label()).into(),
+                glyph: glyph(section),
+                label: section.label().into(),
+                trailing: None,
+                selected: (section == current).then_some(ix),
+            };
+            let go = on_model(&model, move |m, cx| m.navigate(Page::Settings(section), cx));
+            nav_item(item, &highlight, &theme, window, cx, go)
         })
         .collect();
 
     div()
+        .relative()
         .flex()
         .flex_col()
         .gap(px(2.))
-        .px(px(10.))
+        .mx(px(10.))
+        .child(highlight.highlight(px(17.), &theme))
         .child(back)
         .children(items)
         .into_any_element()

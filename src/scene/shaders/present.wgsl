@@ -21,13 +21,14 @@ fn shoulder(c: vec3f) -> vec3f {
 fn present(in: Screen) -> @location(0) vec4f {
     let uv = in.p / f.view.xy;
     let calm = f.state.y;
-    let both = mix(
-        textureSampleLevel(scene, clamped, uv, 0.0),
-        textureSampleLevel(blurred, clamped, uv, 0.0),
-        max(calm * 0.94, 0.035 * (1.0 - f.state.w)),
-    );
-    var c = both.rgb;
-    let alpha = max(both.a, calm * 0.55);
+    let sharp = textureSampleLevel(scene, clamped, uv, 0.0);
+    let soft = textureSampleLevel(blurred, clamped, uv, 0.0);
+    var c = mix(sharp.rgb, soft.rgb, calm * 0.94);
+    // Bright things glow a little, in the color of the water around them.
+    let lit = max(max(f.shallow.r, f.shallow.g), f.shallow.b);
+    let glow = 0.030 * (1.0 - f.state.w) * (1.0 - calm);
+    c = mix(c, soft.rgb * mix(vec3f(0.6), f.shallow.rgb / lit, 0.8), glow);
+    let alpha = max(mix(sharp.a, soft.a, calm * 0.94), calm * 0.55);
     // Other pages have text all over: keep the colors, lose the contrast.
     let quiet = mix(f.scrim.rgb, f.air_low.rgb, 0.5);
     c = mix(c, mix(quiet, c, mix(0.40, 0.46, f.state.w)), calm);

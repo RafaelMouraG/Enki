@@ -2,7 +2,7 @@
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
-use gpui::{canvas, point, px, Bounds, Hsla, IntoElement, PathBuilder, Pixels, Point, Styled};
+use gpui::{canvas, point, Bounds, Hsla, IntoElement, PathBuilder, Pixels, Point, Styled};
 
 /// `progress` 0..=1 is drawn clockwise from 12 o'clock with rounded ends.
 pub fn ring(
@@ -90,9 +90,4 @@ fn disc(center: Point<Pixels>, radius: Pixels) -> Option<gpui::Path<Pixels>> {
     }
     builder.close();
     builder.build().ok()
-}
-
-/// Tiny ring used in status rows (like Zeron's "30%" indicators).
-pub fn mini_ring(progress: f32, track: Hsla, color: Hsla) -> impl IntoElement {
-    ring(progress, px(14.), px(2.), track, color)
 }

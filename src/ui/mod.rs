@@ -2,6 +2,7 @@ pub mod components;
 mod drops;
 mod gauge;
 pub mod mini;
+mod pill;
 mod player;
 pub mod ring;
 pub mod root;

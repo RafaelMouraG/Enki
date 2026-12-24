@@ -18,6 +18,7 @@ use crate::{
     assets::Icon,
     native::{self, GlassStyle, Haptic},
     theme::{display_font, mix_hsla, radius, with_alpha, Theme},
+    ui::pill::pill,
 };
 
 /// Smooth cubic deceleration for color, sheen and shadow transitions.
@@ -136,14 +137,16 @@ pub fn hover_track(
 }
 
 /// Soft, neutral diffused depth shadow for liquid glass controls (never harsh).
+/// Only in dark mode: shadows are drawn under the whole shape, and through pale
+/// glass they look like dirt.
 pub fn glass_shadow(is_dark: bool, rest: f32, t: f32) -> Vec<BoxShadow> {
     let t = t.clamp(0.0, 1.0);
     let strength = rest + (1.0 - rest) * t;
-    if strength <= 0.01 {
+    if strength <= 0.01 || !is_dark {
         return Vec::new();
     }
-    let alpha = if is_dark { 0.34 } else { 0.11 } * strength;
-    let ambient = if is_dark { 0.16 } else { 0.05 } * strength;
+    let alpha = 0.34 * strength;
+    let ambient = 0.16 * strength;
     vec![
         BoxShadow {
             color: with_alpha(gpui::black(), alpha),
@@ -947,7 +950,7 @@ pub struct SegmentOption {
     pub on_click: ClickHandler,
 }
 
-/// Pill-shaped segmented control with fluid hover transitions.
+/// Pill-shaped segmented control; the highlight flows to the selected segment.
 pub fn segmented(
     id: impl Into<SharedString>,
     theme: &Theme,
@@ -957,86 +960,61 @@ pub fn segmented(
 ) -> Div {
     let id: SharedString = id.into();
     let liquid = theme.liquid();
+    let highlight = pill(id.clone(), window, cx);
     let mut items = Vec::with_capacity(options.len());
     for (ix, opt) in options.into_iter().enumerate() {
         let seg_id = SharedString::from(format!("{id}-{ix}"));
         let track = hover_track(seg_id.clone(), theme.reduce_motion, window, cx);
         let selected = opt.selected;
         let is_dark = theme.is_dark;
-        let selected_bg = theme.selected_bg;
-        let hover_bg = with_alpha(gpui::white(), if is_dark { 0.09 } else { 0.55 });
+        let hover_bg = with_alpha(gpui::white(), if is_dark { 0.09 } else { 0.45 });
         let rest_bg = with_alpha(gpui::white(), 0.0);
         let text = theme.text;
         let muted = theme.text_muted;
-        let shadow = (!liquid).then(|| theme.card_shadow());
         let glyph = opt.icon;
         let label = opt.label;
-
-        let item = if selected {
+        let visual = track.animate(
             div()
-                .id(seg_id)
                 .relative()
                 .flex()
-                .flex_none()
                 .items_center()
                 .gap(px(6.))
-                .h(px(28.))
+                .h_full()
                 .px(px(14.))
                 .rounded_full()
                 .text_size(px(13.))
                 .font_weight(FontWeight::MEDIUM)
-                .whitespace_nowrap()
-                .cursor_pointer()
-                .bg(selected_bg)
-                .text_color(text)
-                .when_some(shadow, |d, s| d.shadow(s))
-                .child(liquid_highlights(px(14.), is_dark, 0.65, 0.0))
-                .when_some(glyph, |d, g| d.child(icon(g).size(px(14.)).text_color(text)))
-                .child(div().relative().child(label))
-                .on_click(opt.on_click)
-                .into_any_element()
-        } else {
-            let visual = track.animate(
-                div()
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .h_full()
-                    .px(px(14.))
-                    .rounded_full()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .whitespace_nowrap(),
-                210,
-                ease_out_cubic,
-                move |d, t| {
-                    let tc = t.clamp(0.0, 1.0);
-                    let fg = mix_hsla(muted, text, tc);
-                    d.bg(mix_hsla(rest_bg, hover_bg, tc))
-                        .text_color(fg)
-                        .when(tc > 0.01, |d| {
-                            d.child(liquid_highlights(px(14.), is_dark, 0.0, tc * 0.7))
-                        })
-                        .when_some(glyph, |d, g| d.child(icon(g).size(px(14.)).text_color(fg)))
-                        .child(div().relative().child(label.clone()))
-                },
-            );
+                .whitespace_nowrap(),
+            210,
+            ease_out_cubic,
+            move |d, t| {
+                let tc = if selected { 1.0 } else { t.clamp(0.0, 1.0) };
+                let fg = mix_hsla(muted, text, tc);
+                d.when(!selected, |d| d.bg(mix_hsla(rest_bg, hover_bg, tc)))
+                    .text_color(fg)
+                    .when_some(glyph, |d, g| d.child(icon(g).size(px(14.)).text_color(fg)))
+                    .child(div().relative().child(label.clone()))
+            },
+        );
+        items.push(
             div()
                 .id(seg_id)
+                .relative()
                 .flex_none()
                 .h(px(28.))
                 .rounded_full()
                 .cursor_pointer()
                 .on_hover(track.on_hover())
-                .on_mouse_down(gpui::MouseButton::Left, |_, _, _| {
-                    native::haptic(Haptic::Alignment)
+                .when(!selected, |d| {
+                    d.on_mouse_down(gpui::MouseButton::Left, |_, _, _| {
+                        native::haptic(Haptic::Alignment)
+                    })
                 })
                 .on_click(opt.on_click)
+                .when(selected, |d| d.child(highlight.mark(ix)))
                 .child(visual)
-                .into_any_element()
-        };
-        items.push(item);
+                .into_any_element(),
+        );
     }
 
     div()
@@ -1063,6 +1041,7 @@ pub fn segmented(
                 .border_color(theme.border)
             }
         })
+        .child(highlight.highlight(px(14.), theme))
         .children(items)
 }
 

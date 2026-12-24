@@ -6,9 +6,6 @@
 // method), so no light is made up or lost. Red, green and blue bend slightly
 // differently, which puts color on the edges.
 
-const COLUMNS = 208u;
-const ROWS = 150u;
-
 struct Ray {
     @builtin(position) clip: vec4f,
     @location(0) rest: vec2f,
@@ -18,7 +15,10 @@ struct Ray {
 
 @vertex
 fn ray(@builtin(vertex_index) index: u32, @builtin(instance_index) copy: u32) -> Ray {
-    let grid = vec2f(f32(index % (COLUMNS + 1u)) / f32(COLUMNS), f32(index / (COLUMNS + 1u)) / f32(ROWS));
+    // Columns and rows of the grid.
+    let cells = f.fade.zw;
+    let stride = u32(cells.x) + 1u;
+    let grid = vec2f(f32(index % stride), f32(index / stride)) / cells;
     let reflected = copy == 3u;
     let margin = 90.0;
     let x = mix(-margin, f.view.x + margin, grid.x);

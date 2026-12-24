@@ -19,8 +19,9 @@ use super::{
     Quality,
 };
 
-/// The rays' grid; must match `caustics.wgsl`.
-const GRID: [u32; 2] = [208, 150];
+/// Columns and rows of light rays: full detail, less of it, and the same
+/// density for a small window.
+const GRIDS: [[u32; 2]; 3] = [[208, 150], [140, 100], [84, 40]];
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const BACKDROP: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8UnormSrgb;
 const BLUR_LEVELS: usize = 5;
@@ -80,6 +81,8 @@ struct FrameData {
     state: [f32; 4],
     backdrop: [f32; 4],
     backdrop_info: [f32; 4],
+    backdrop_was: [f32; 4],
+    fade: [f32; 4],
     drift: [f32; 4],
     phases: [f32; 8],
     air_top: [f32; 4],
@@ -128,6 +131,7 @@ fn shader(name: &str) -> String {
 /// Textures that depend on the window size.
 struct Targets {
     size: (u32, u32),
+    quality: Quality,
     caustics: wgpu::TextureView,
     caustics_width: u32,
     scene: wgpu::TextureView,
@@ -166,7 +170,7 @@ pub struct Renderer {
     waves_view: wgpu::TextureView,
     glyphs_view: wgpu::TextureView,
     sampler: wgpu::Sampler,
-    grid: wgpu::Buffer,
+    grids: [wgpu::Buffer; 3],
     sprites: wgpu::Buffer,
     sprites_bind: wgpu::BindGroup,
     base_layout: wgpu::BindGroupLayout,
@@ -174,6 +178,8 @@ pub struct Renderer {
     two_textures: wgpu::BindGroupLayout,
     base_bind: wgpu::BindGroup,
     backdrop: Option<BackdropTexture>,
+    /// The background that is on its way out.
+    leaving: Option<BackdropTexture>,
     see_through: bool,
     /// A 1x1 stand-in while there's no background image.
     blank: wgpu::TextureView,
@@ -247,6 +253,7 @@ impl Renderer {
                 texture_entry(2, flat),
                 texture_entry(3, wgpu::TextureViewDimension::D2Array),
                 texture_entry(4, flat),
+                texture_entry(5, flat),
             ],
         });
         let one_texture = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -377,10 +384,12 @@ impl Renderer {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        let grid = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("ray grid"),
-            contents: bytemuck::cast_slice(&grid_indices()),
-            usage: wgpu::BufferUsages::INDEX,
+        let grids = GRIDS.map(|size| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("ray grid"),
+                contents: bytemuck::cast_slice(&grid_indices(size)),
+                usage: wgpu::BufferUsages::INDEX,
+            })
         });
 
         let waves = device.create_texture(&texture("waterline", extent(COLUMNS as u32, 1, 1), 1, HDR, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST));
@@ -413,7 +422,7 @@ impl Renderer {
             &base_layout,
             &frame,
             &sampler,
-            [&waves_view, &glyphs_view, &blank],
+            [&waves_view, &glyphs_view, &blank, &blank],
         );
         Self {
             frame,
@@ -421,7 +430,7 @@ impl Renderer {
             waves_view,
             glyphs_view,
             sampler,
-            grid,
+            grids,
             sprites,
             sprites_bind,
             base_layout,
@@ -429,6 +438,7 @@ impl Renderer {
             two_textures,
             base_bind,
             backdrop: None,
+            leaving: None,
             see_through: false,
             blank,
             caustics,
@@ -446,6 +456,11 @@ impl Renderer {
 
     pub fn see_through(&self) -> bool {
         self.see_through
+    }
+
+    /// Keeps the current background around, to blend it into the next one.
+    pub fn retire_backdrop(&mut self) {
+        self.leaving = self.backdrop.take();
     }
 
     pub fn set_backdrop(&mut self, backdrop: Backdrop) {
@@ -509,7 +524,12 @@ impl Renderer {
                 &self.base_layout,
                 &self.frame,
                 &self.sampler,
-                [&self.waves_view, &self.glyphs_view, &self.blank],
+                [
+                    &self.waves_view,
+                    &self.glyphs_view,
+                    &self.blank,
+                    &self.blank,
+                ],
             );
             draw(&mut encoder, "mips", &view(level), None, |pass| {
                 pass.set_pipeline(&self.mip);
@@ -522,20 +542,18 @@ impl Renderer {
     }
 
     fn rebind(&mut self) {
-        let backdrop = self
-            .backdrop
-            .as_ref()
-            .map(|b| b.texture.create_view(&Default::default()));
+        let view = |b: &Option<BackdropTexture>| {
+            b.as_ref()
+                .map(|b| b.texture.create_view(&Default::default()))
+                .unwrap_or_else(|| self.blank.clone())
+        };
+        let (backdrop, leaving) = (view(&self.backdrop), view(&self.leaving));
         self.base_bind = base_bind_group(
             &self.gpu.device,
             &self.base_layout,
             &self.frame,
             &self.sampler,
-            [
-                &self.waves_view,
-                &self.glyphs_view,
-                backdrop.as_ref().unwrap_or(&self.blank),
-            ],
+            [&self.waves_view, &self.glyphs_view, &backdrop, &leaving],
         );
     }
 
@@ -565,6 +583,7 @@ impl Renderer {
         shrink_binds.extend(blur[..BLUR_LEVELS - 1].iter().map(one));
         Targets {
             size: (width, height),
+            quality,
             tank_bind: bind_views(device, &self.two_textures, &[&caustics, &beams[1]]),
             beam_binds: [one(&caustics), one(&beams[0])],
             shrink_binds,
@@ -578,7 +597,7 @@ impl Renderer {
         }
     }
 
-    fn upload(&self, sim: &Simulation, caustic_texel: f32) {
+    fn upload(&self, sim: &Simulation, caustic_texel: f32, grid: [u32; 2]) {
         let queue = &self.gpu.queue;
         let input = &sim.input;
         let width = input.width.max(1.0);
@@ -629,10 +648,11 @@ impl Renderer {
 
         let look = &sim.look;
         let color = |[r, g, b]: [f32; 3]| [r, g, b, 1.0];
-        let cover = self
-            .backdrop
-            .as_ref()
-            .map_or([1.0, 1.0, 0.0, 0.0], |b| cover(b.size, (width, input.height)));
+        let cover = |b: &Option<BackdropTexture>| {
+            b.as_ref().map_or([1.0, 1.0, 0.0, 0.0], |b| {
+                cover(b.size, (width, input.height))
+            })
+        };
         let mut slots = [[0.0; 4]; SLOTS];
         let mut slot_extra = [[0.0; 4]; SLOTS];
         for (ix, slot) in sim.slots.iter().enumerate() {
@@ -654,7 +674,7 @@ impl Renderer {
                 1.0 - 0.45 * sim.frost.value,
             ],
             state: [sim.frost.value, sim.calm.value, sim.flash, look.light],
-            backdrop: cover,
+            backdrop: cover(&self.backdrop),
             backdrop_info: [
                 match (self.see_through, &self.backdrop) {
                     (true, _) => 2.0,
@@ -665,7 +685,19 @@ impl Renderer {
                 0.0,
                 0.42,
             ],
-            drift: [sim.drift(0.05), sim.drift(0.12), sim.drift(0.31), sim.drift(0.9)],
+            backdrop_was: cover(&self.leaving),
+            fade: [
+                sim.wall_fade.value.clamp(0.0, 1.0),
+                f32::from(u8::from(self.leaving.is_some())),
+                grid[0] as f32,
+                grid[1] as f32,
+            ],
+            drift: [
+                sim.drift(0.05),
+                sim.drift(0.12),
+                sim.drift(0.31),
+                sim.drift(0.9),
+            ],
             phases: sim.phases,
             air_top: color(look.air_top),
             air_low: color(look.air_low),
@@ -695,13 +727,23 @@ impl Renderer {
     pub fn render(&mut self, sim: &Simulation, output: &wgpu::TextureView, size: (u32, u32)) {
         let (width, height) = (size.0.max(1), size.1.max(1));
         let logical = (sim.input.width, sim.input.height);
-        if self.targets.as_ref().map(|t| t.size) != Some((width, height)) {
-            self.targets = Some(self.make_targets(width, height, logical, sim.input.quality));
+        if self.leaving.is_some() && sim.wall_fade.value > 0.999 {
+            self.leaving = None;
+            self.rebind();
+        }
+        let quality = sim.input.quality;
+        if self.targets.as_ref().map(|t| (t.size, t.quality)) != Some(((width, height), quality)) {
+            self.targets = Some(self.make_targets(width, height, logical, quality));
         }
         let Some(targets) = &self.targets else {
             return;
         };
-        self.upload(sim, logical.0 / targets.caustics_width as f32);
+        let grid = match quality {
+            _ if logical.0 < 480.0 => 2,
+            Quality::Saver => 1,
+            _ => 0,
+        };
+        self.upload(sim, logical.0 / targets.caustics_width as f32, GRIDS[grid]);
 
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         let clear = Some(wgpu::Color::TRANSPARENT);
@@ -721,8 +763,8 @@ impl Renderer {
         draw(&mut encoder, "caustics", &targets.caustics, clear, |pass| {
             pass.set_pipeline(&self.caustics);
             pass.set_bind_group(0, &self.base_bind, &[]);
-            pass.set_index_buffer(self.grid.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..GRID[0] * GRID[1] * 6, 0, 0..4);
+            pass.set_index_buffer(self.grids[grid].slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..GRIDS[grid][0] * GRIDS[grid][1] * 6, 0, 0..4);
         });
         for ix in 0..2 {
             fullscreen(
@@ -776,7 +818,7 @@ fn base_bind_group(
     layout: &wgpu::BindGroupLayout,
     frame: &wgpu::Buffer,
     sampler: &wgpu::Sampler,
-    [waves, glyphs, backdrop]: [&wgpu::TextureView; 3],
+    [waves, glyphs, backdrop, leaving]: [&wgpu::TextureView; 4],
 ) -> wgpu::BindGroup {
     let view = |binding, view| wgpu::BindGroupEntry {
         binding,
@@ -797,6 +839,7 @@ fn base_bind_group(
             view(2, waves),
             view(3, glyphs),
             view(4, backdrop),
+            view(5, leaving),
         ],
     })
 }
@@ -852,8 +895,7 @@ fn extent(width: u32, height: u32, layers: u32) -> wgpu::Extent3d {
     }
 }
 
-fn grid_indices() -> Vec<u32> {
-    let [columns, rows] = GRID;
+fn grid_indices([columns, rows]: [u32; 2]) -> Vec<u32> {
     let mut indices = Vec::with_capacity((columns * rows * 6) as usize);
     for row in 0..rows {
         for column in 0..columns {

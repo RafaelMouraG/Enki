@@ -10,6 +10,8 @@ struct Frame {
     state: vec4f,         // frost, calm, flash, light mode
     backdrop: vec4f,      // uv scale, uv offset
     backdrop_info: vec4f, // kind (0 plain, 1 image, 2 see-through), dim, softness (mip), clock weight
+    backdrop_was: vec4f,  // the previous background's uv scale and offset
+    fade: vec4f,          // how far the new background is in, kind of the previous, ray grid
     drift: vec4f,         // noise offsets, slow to fast
     phases: array<vec4f, 2>,
     air_top: vec4f,
@@ -34,6 +36,7 @@ struct Frame {
 @group(0) @binding(2) var waves: texture_2d<f32>;
 @group(0) @binding(3) var glyphs: texture_2d_array<f32>;
 @group(0) @binding(4) var backdrop: texture_2d<f32>;
+@group(0) @binding(5) var backdrop_before: texture_2d<f32>;
 
 fn sq(x: f32) -> f32 { return x * x; }
 fn luma(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }

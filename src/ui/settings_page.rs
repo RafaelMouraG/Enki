@@ -8,14 +8,14 @@ use gpui::{
 use crate::{
     assets::Icon,
     notify,
+    scene::{self, Quality},
     settings::{Accent, BackgroundEffect, ColorScheme, Glass, Settings, Sound},
     state::{Enki, SettingsSection},
     theme::{radius, with_alpha, Theme},
     ui::{
-        components::StyledExt as _,
         components::{
             button, card, icon, icon_sized, keycap, page_title, section_label, setting_row, slider,
-            stepper, toggle, ButtonKind, SLIDER_WIDTH,
+            stepper, toggle, ButtonKind, StyledExt as _, SurfaceExt as _, SLIDER_WIDTH,
         },
         content_viewport, page_padding_x,
         root::RootView,
@@ -138,6 +138,7 @@ pub fn render(
         .id("settings-page")
         .size_full()
         .overflow_y_scroll()
+        .track_scroll(&view.scroll)
         .child(
             div()
                 .flex()
@@ -574,7 +575,7 @@ fn appearance(
             Some(if using_wallpaper {
                 "Usando a cor do papel de parede; escolha outra para desligar.".into()
             } else {
-                "Usada no anel do timer, seleção e botões.".into()
+                "Usada na água, na seleção e nos botões.".into()
             }),
             swatches,
         ))
@@ -590,6 +591,55 @@ fn appearance(
                 set(&model, |s| s.match_wallpaper = !s.match_wallpaper),
             ),
         ));
+
+    let quality_model = model.clone();
+    let quality = dropdown(
+        "water-quality",
+        view,
+        cx,
+        s.water_quality,
+        &Quality::ALL.map(|q| (q, q.label())),
+        move |q, cx| {
+            quality_model.update(cx, |m, cx| m.update_settings(cx, |s| s.water_quality = q))
+        },
+    );
+    let water = card("settings-card-water", theme)
+        .child(setting_row(
+            theme,
+            true,
+            "Relógio d'água",
+            Some(match (s.water, scene::usable()) {
+                (true, false) => {
+                    "Não deu para desenhar a água nesta máquina, então o timer é um anel.".into()
+                }
+                (true, true) => {
+                    "O nível da água é o tempo que falta: o foco esvazia, a pausa congela e o descanso enche de novo.".into()
+                }
+                (false, _) => "Desligado: o timer é um anel sobre o plano de fundo.".into(),
+            }),
+            toggle(
+                "water",
+                s.water,
+                theme,
+                set(&model, |s| s.water = !s.water),
+            ),
+        ))
+        .when(s.water && scene::usable(), |d| {
+            d.child(setting_row(
+                theme,
+                false,
+                "Qualidade da água",
+                Some(
+                    match s.water_quality {
+                        Quality::High => "60 quadros por segundo e luz detalhada no fundo.",
+                        Quality::Balanced => "40 quadros por segundo; gasta menos bateria.",
+                        Quality::Saver => "24 quadros por segundo e luz mais simples.",
+                    }
+                    .into(),
+                ),
+                quality,
+            ))
+        });
 
     let glass_model = model.clone();
     let glass = dropdown(
@@ -798,6 +848,10 @@ fn appearance(
         section_label(theme, "Esquema de cores").into_any_element(),
         schemes.into_any_element(),
         colors.into_any_element(),
+        section_label(theme, "Relógio")
+            .pt(px(20.))
+            .into_any_element(),
+        water.into_any_element(),
         section_label(theme, "Material e fundo")
             .pt(px(20.))
             .into_any_element(),
@@ -859,68 +913,71 @@ fn timer(
         ("preset-deep", "Profundo", 50, 10, 20),
         ("preset-short", "Curto", 15, 3, 10),
     ];
-    let preset_row = div().flex().flex_wrap().gap(px(12.)).pb(px(12.)).children(
-        presets.into_iter().map(|(id, name, f, sb, lb)| {
-            let active =
-                s.focus_minutes == f && s.short_break_minutes == sb && s.long_break_minutes == lb;
-            let model = model.clone();
-            let hover = theme.surface_hover;
-            div()
-                .id(id)
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w(px(120.))
-                .gap(px(4.))
-                .px(px(14.))
-                .py(px(12.))
-                .rounded(radius::LG)
-                .bg(if active {
-                    theme.accent_soft
-                } else {
-                    theme.surface
-                })
-                .border_1()
-                .border_color(if active { theme.accent } else { theme.border })
-                .cursor_pointer()
-                .when(!active, |d| d.hover(move |s| s.bg(hover)))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(6.))
-                        .child(
-                            div()
-                                .text_size(px(14.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(if active {
-                                    theme.accent_text
-                                } else {
-                                    theme.text
-                                })
-                                .child(name),
-                        )
-                        .when(active, |d| {
-                            d.child(icon_sized(Icon::Check, px(14.), theme.accent_text))
-                        }),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .font(crate::theme::tabular_font())
-                        .text_color(if active {
-                            theme.accent_text
-                        } else {
-                            theme.text_muted
-                        })
-                        .child(format!("{f}/{sb}/{lb} min")),
-                )
-                .on_click(move |_, _, cx| {
-                    model.update(cx, |m, cx| m.apply_preset(f, sb, lb, cx));
-                })
-        }),
-    );
+    let preset_row =
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(12.))
+            .pb(px(12.))
+            .children(presets.into_iter().map(|(id, name, f, sb, lb)| {
+                let active = s.focus_minutes == f
+                    && s.short_break_minutes == sb
+                    && s.long_break_minutes == lb;
+                let model = model.clone();
+                let hover = theme.surface_hover;
+                div()
+                    .id(id)
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w(px(120.))
+                    .gap(px(4.))
+                    .px(px(14.))
+                    .py(px(12.))
+                    .rounded(radius::LG)
+                    .relative()
+                    .surface(format!("{id}-glass"), radius::LG, theme)
+                    .when(active, |d| d.bg(theme.accent_soft))
+                    .border_1()
+                    .border_color(if active { theme.accent } else { theme.border })
+                    .cursor_pointer()
+                    .when(!active, |d| d.hover(move |s| s.bg(hover)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .text_size(px(14.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if active {
+                                        theme.accent_text
+                                    } else {
+                                        theme.text
+                                    })
+                                    .child(name),
+                            )
+                            .when(active, |d| {
+                                d.child(icon_sized(Icon::Check, px(14.), theme.accent_text))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font(crate::theme::tabular_font())
+                            .text_color(if active {
+                                theme.accent_text
+                            } else {
+                                theme.text_muted
+                            })
+                            .child(format!("{f}/{sb}/{lb} min")),
+                    )
+                    .on_click(move |_, _, cx| {
+                        model.update(cx, |m, cx| m.apply_preset(f, sb, lb, cx));
+                    })
+            }));
 
     vec![
         section_label(theme, "Presets").into_any_element(),

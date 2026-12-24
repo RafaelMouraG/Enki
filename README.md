@@ -14,12 +14,14 @@ Um timer pomodoro para macOS e Ubuntu, escrito em Rust com [GPUI](https://gpui.r
 
 ## O que tem
 
-- **Relógio d'água**: o nível da água acompanha o tempo, em uma escala de 0 a 90 minutos na lateral. Com o timer parado, arraste a escala para mudar a duração do foco. A água reage ao mouse, ao clique e ao movimento da janela, e espirra quando uma fase termina. Quem preferir pode voltar ao anel de progresso nas configurações.
-- **Timer** com ciclos configuráveis (foco, pausa curta, pausa longa a cada N focos), presets rápidos, extensão de `+5 min`, intenção da sessão e início automático opcional de pausas e focos.
+- **Relógio d'água**: o nível da água acompanha o tempo. Com o timer parado, uma escala de 0 a 90 minutos aparece na lateral, e arrastar o nível muda a duração do foco. A água reage ao mouse, ao clique e ao movimento da janela, e espirra quando uma fase termina. Quem preferir pode voltar ao anel de progresso nas configurações.
+- **Pérolas do dia**: no fundo do tanque há uma para cada pomodoro da meta. A da vez enche junto com o foco e fecha com uma última gota, e um espaço maior marca onde cai a pausa longa.
+- **Timer** com ciclos configuráveis (foco, pausa curta, pausa longa a cada N focos), presets rápidos, extensão de `+5 min` e início automático opcional de pausas e focos.
 - **Tarefas**: estimativa em pomodoros (inclusive com atalho `~N`), edição inline, reordenação, tarefa atual vinculada ao timer e contagem automática quando um foco termina.
 - **Estatísticas**: foco de hoje, sequência de dias, recorde, gráficos interativos (tubos que enchem com os últimos 7 dias e um lago de bolhas com os últimos 6 meses), histórico de sessões recentes, registro manual e exportação em CSV.
 - **Wrapped**: retrospectiva das músicas e artistas mais ouvidos por período (7 dias, mês, ano ou tudo), com filtro para músicas ouvidas durante o foco, em um pôster com as cores da capa mais tocada.
 - **Barra de menus (macOS) / bandeja (Ubuntu)** com uma gota que esvazia junto com o tempo, o tempo restante e atalhos para iniciar, pausar, pular e reiniciar.
+- **Barra lateral que encolhe**: aberta, mostra as páginas, as tarefas abertas e a música. Recolhida (`⌘/Ctrl + B`), vira uma cápsula só com os ícones, e o conteúdo fica no centro da janela.
 - **Modo mini**: janela pequena que flutua sobre as outras.
 - **Música tocando agora**: mostra e controla Spotify e Apple Music (macOS) ou qualquer player MPRIS (Linux), sem login e funcionando com conta grátis, com pausa automática opcional nas pausas.
 - **Aparência**: sistema/claro/escuro, 7 cores de destaque, imagem ou vídeo de fundo (visto através da água) com desfoque, e "usar cores do papel de parede" (o destaque, a água e um leve tom das superfícies vêm da imagem).
@@ -109,7 +111,7 @@ O ícone na bandeja usa o protocolo StatusNotifierItem, exibido pela extensão "
 | Reiniciar fase | `R` |
 | Timer / Tarefas / Estatísticas / Wrapped | `⌘/Ctrl + 1 / 2 / 3 / 4` |
 | Nova tarefa | `⌘/Ctrl + N` |
-| Barra lateral | `⌘/Ctrl + B` |
+| Abrir / recolher a barra lateral | `⌘/Ctrl + B` |
 | Modo mini | `⌘/Ctrl + Shift + M` |
 | Configurações | `⌘/Ctrl + ,` |
 
@@ -143,6 +145,7 @@ Em builds de debug, algumas variáveis ajudam a gerar screenshots:
 - `ENKI_DEBUG_PLAYING="título|artista|capa.png"` finge que uma música está tocando.
 - `ENKI_DEBUG_SCRIPT="wait 800; page tasks; shot /tmp/tarefas.png; quit"` (ou `@arquivo`) dirige a janela principal: cliques, teclas, tamanhos, capturas e gravações. Os comandos estão no topo de `src/debug.rs`; as capturas só funcionam no macOS.
 - `ENKI_DEBUG_QUIET=1` abre sem tomar o foco do teclado.
+- `ENKI_DEBUG_UNSEEN=1` faz os roteiros funcionarem com a janela coberta ou a tela bloqueada (macOS).
 - `ENKI_DEBUG_FPS=1` mostra a taxa de quadros da água.
 - `ENKI_DEBUG_SCENE="agua.png state=run minutes=22"` desenha só a água em um arquivo, sem abrir janela.
 - `ENKI_DEBUG_SCENE_IMAGES=1` usa no macOS o caminho do Linux, em que o GPUI pinta os quadros da água.

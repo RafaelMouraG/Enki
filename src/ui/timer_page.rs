@@ -330,6 +330,8 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
     // The accent is also the water's color, so it can't be the chip's there.
     let wet = tide.is_some();
     let chip_ink = if wet { theme.text } else { theme.accent_text };
+    // Left out when it's empty, or there would be a gap above nothing.
+    let has_below = current_task.is_some() || player_card.is_some();
     let below = div()
         .flex()
         .flex_col()
@@ -426,7 +428,7 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
                 .pb(px(24.))
                 .child(clock_block)
                 .child(controls)
-                .child(below),
+                .children(has_below.then_some(below)),
         )
         .child(day(&today, tide.as_ref(), room, theme, window, cx))
         .into_any_element()

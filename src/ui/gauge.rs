@@ -5,7 +5,7 @@
 use gpui::{
     canvas, div, fill, point, prelude::*, px, size, AnyElement, App, Bounds, CursorStyle,
     DispatchPhase, ElementId, Entity, HitboxBehavior, Hsla, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, SharedString, TextRun, Window,
+    MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, SharedString, TextRun, Window,
 };
 
 use crate::{
@@ -135,6 +135,17 @@ pub fn gauge(
                     }
                     if grip.read(cx).held && e.pressed_button == Some(MouseButton::Left) {
                         set(e.position.y, cx);
+                    }
+                }
+            });
+            window.on_mouse_event({
+                let grip = grip.clone();
+                move |_: &MouseExitEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Bubble && grip.read(cx).hovered {
+                        grip.update(cx, |grip, cx| {
+                            grip.hovered = false;
+                            cx.notify();
+                        });
                     }
                 }
             });

@@ -1,6 +1,6 @@
 //! The scale on the side of the tank. Its marks line up with the water level,
-//! so the surface reads as minutes; before a focus session starts, dragging the
-//! level sets how long it will be.
+//! so the surface reads as minutes and dragging the level sets how long the next
+//! focus session will be.
 
 use gpui::{
     canvas, div, fill, point, prelude::*, px, size, AnyElement, App, Bounds, CursorStyle,
@@ -31,11 +31,13 @@ struct Grip {
     hovered: bool,
 }
 
-/// `adjustable` while the level can be dragged.
+/// `adjustable` while the level can be dragged; `shown` fades the scale.
+#[allow(clippy::too_many_arguments)]
 pub fn gauge(
     tide: &Tide,
     tank: Tank,
     adjustable: bool,
+    shown: f32,
     model: &Entity<Enki>,
     theme: &Theme,
     window: &mut Window,
@@ -53,7 +55,7 @@ pub fn gauge(
     } else {
         gpui::black()
     };
-    let strength = if held || hovered { 0.85 } else { 0.42 };
+    let strength = shown * if held || hovered { 0.85 } else { 0.42 };
     let model_minutes = model.read(cx).settings.focus_minutes;
 
     let tide = tide.clone();
@@ -64,11 +66,13 @@ pub fn gauge(
         },
         move |bounds, hitbox, window, cx| {
             let right = bounds.right();
-            tide.stage.place_gauge(GaugeBox {
-                x: f32::from(right - tide.offset.x) - FLOAT_X,
-                grabbed: held || hovered,
-                held,
-            });
+            if adjustable {
+                tide.stage.place_gauge(GaugeBox {
+                    x: f32::from(right - tide.offset.x) - FLOAT_X,
+                    grabbed: held || hovered,
+                    held,
+                });
+            }
             let y_of = |minutes: f32| bounds.top() + px(tank.y_for(minutes));
             marks(right, y_of, with_alpha(ink, strength), window, cx);
 

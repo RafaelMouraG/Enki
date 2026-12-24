@@ -28,8 +28,6 @@ pub struct SessionRecord {
     pub seconds: u64,
     pub completed: bool,
     pub task_id: Option<String>,
-    /// What the user meant to do in this session, if they wrote it down.
-    pub intention: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -45,6 +43,7 @@ pub struct SessionItem {
     #[allow(dead_code)]
     pub task_id: Option<String>,
     pub task_title: Option<String>,
+    /// What the user meant to do in it. Older versions asked for it.
     pub intention: Option<String>,
 }
 
@@ -384,9 +383,8 @@ impl Store {
     pub fn record_session(&self, s: &SessionRecord) -> Result<()> {
         self.conn.execute(
             "INSERT INTO sessions
-               (id, phase, started_at, ended_at, seconds, completed, task_id, intention,
-                updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?4)",
+               (id, phase, started_at, ended_at, seconds, completed, task_id, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?4)",
             params![
                 uuid::Uuid::new_v4().to_string(),
                 s.phase.key(),
@@ -395,7 +393,6 @@ impl Store {
                 s.seconds as i64,
                 s.completed,
                 s.task_id,
-                s.intention,
             ],
         )?;
         if s.phase == Phase::Focus && s.completed {
@@ -476,7 +473,6 @@ impl Store {
             seconds,
             completed: true,
             task_id,
-            intention: None,
         })
     }
 
@@ -862,7 +858,6 @@ mod tests {
                 seconds: 1500,
                 completed,
                 task_id: task.map(Into::into),
-                intention: None,
             })
             .unwrap();
     }
@@ -967,34 +962,6 @@ mod tests {
     }
 
     #[test]
-    fn record_session_stores_intention() {
-        let store = Store::open_in_memory().unwrap();
-        let session = |intention: Option<&str>| SessionRecord {
-            phase: Phase::Focus,
-            started_at: 1_000,
-            ended_at: 2_500,
-            seconds: 1500,
-            completed: true,
-            task_id: None,
-            intention: intention.map(Into::into),
-        };
-        store
-            .record_session(&session(Some("Fechar o capítulo 2")))
-            .unwrap();
-        store.record_session(&session(None)).unwrap();
-        let mut stmt = store
-            .conn
-            .prepare("SELECT intention FROM sessions ORDER BY intention IS NULL")
-            .unwrap();
-        let stored: Vec<Option<String>> = stmt
-            .query_map([], |r| r.get(0))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
-        assert_eq!(stored, vec![Some("Fechar o capítulo 2".to_string()), None]);
-    }
-
-    #[test]
     fn tasks_roundtrip() {
         let store = Store::open_in_memory().unwrap();
         let a = store.add_task("  Escrever relatório ").unwrap();
@@ -1068,7 +1035,6 @@ mod tests {
                 seconds: 1500,
                 completed: true,
                 task_id: Some(task.id.clone()),
-                intention: None,
             })
             .unwrap();
         // A break (should NOT appear in recent_sessions).
@@ -1080,7 +1046,6 @@ mod tests {
                 seconds: 300,
                 completed: true,
                 task_id: None,
-                intention: None,
             })
             .unwrap();
         // Newer skipped focus linked to task (does not increment pomodoros).
@@ -1092,7 +1057,6 @@ mod tests {
                 seconds: 600,
                 completed: false,
                 task_id: Some(task.id.clone()),
-                intention: None,
             })
             .unwrap();
 

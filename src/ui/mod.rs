@@ -1,4 +1,5 @@
 pub mod components;
+mod day;
 mod drops;
 mod gauge;
 pub mod mini;

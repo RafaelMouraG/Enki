@@ -210,8 +210,6 @@ pub struct Enki {
     /// The local day `stats` was computed for, to refresh "today" after midnight.
     stats_day: NaiveDate,
     pub current_task: Option<String>,
-    /// Free-text intention for the focus session, saved with each focus record.
-    pub intention: String,
     pub page: Page,
     pub wallpaper: Option<Wallpaper>,
     /// Current decoded frame for GPUI-rendered video wallpapers (Linux / fallback).
@@ -281,7 +279,6 @@ impl Enki {
             cover_job: None,
             stats_day: Local::now().date_naive(),
             current_task: None,
-            intention: String::new(),
             page: Page::Timer,
             wallpaper: None,
             video_frame: None,
@@ -700,10 +697,6 @@ impl Enki {
             seconds: finished.elapsed.as_secs(),
             completed: finished.completed,
             task_id: self.current_task.clone(),
-            intention: (finished.phase == Phase::Focus)
-                .then(|| self.intention.trim())
-                .filter(|text| !text.is_empty())
-                .map(str::to_string),
         };
         if let Some(store) = &self.store {
             if let Err(err) = store.record_session(&record) {
@@ -945,13 +938,6 @@ impl Enki {
 
     pub fn move_task(&mut self, id: &str, delta: i32, cx: &mut Context<Self>) {
         self.with_store(cx, |s| s.move_task(id, delta));
-    }
-
-    pub fn set_intention(&mut self, text: String, cx: &mut Context<Self>) {
-        if self.intention != text {
-            self.intention = text;
-            cx.notify();
-        }
     }
 
     pub fn set_task_done(&mut self, id: &str, done: bool, cx: &mut Context<Self>) {

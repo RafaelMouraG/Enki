@@ -3,7 +3,7 @@
 //! 1. `soften`: light shafts (`beams`) out of the caustics and a `blur` of the
 //!    scene, for glow and calm pages. Both use what the previous frame left
 //! 2. `caustics`: a grid of light rays lands on the wall (additive)
-//! 3. `tank`: wall, digits, water and surface, in HDR, then `particles`
+//! 3. `tank`: wall, digits, water and surface, in HDR, then `particles` and beads
 //! 4. `present`: tone, grain and encoding, to whatever the caller provides
 //!
 //! Everything in `soften` fits in one compute pass. That matters: on Metal, wgpu
@@ -21,6 +21,7 @@ use half::f16;
 use wgpu::util::{DeviceExt as _, StagingBelt};
 
 use super::{
+    beads::MAX_BEADS,
     glyphs,
     sim::{Kind, Simulation, COLUMNS, MAX_PARTICLES, SLOTS},
     Quality,
@@ -37,6 +38,8 @@ const BLUR_LEVELS: usize = 5;
 const REFLECTED_LEVELS: usize = 3;
 /// Rays bunch up into slivers thinner than a pixel.
 const LIGHT_SAMPLES: u32 = 4;
+/// Comes after the kinds of particles in the shader.
+const BEAD: f32 = 4.0;
 /// The water in front of the wall, as a share of the distance to it.
 const PERSPECTIVE: f32 = 0.055;
 
@@ -446,7 +449,7 @@ impl Renderer {
         });
         let sprites = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("particles"),
-            size: (size_of::<Sprite>() * MAX_PARTICLES) as u64,
+            size: (size_of::<Sprite>() * (MAX_BEADS + MAX_PARTICLES)) as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -710,13 +713,14 @@ impl Renderer {
         }
     }
 
+    /// Returns how many sprites there are to draw.
     fn upload(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         sim: &Simulation,
         caustic_texel: f32,
         grid: [u32; 2],
-    ) {
+    ) -> u32 {
         let input = &sim.input;
         let width = input.width.max(1.0);
 
@@ -740,10 +744,19 @@ impl Renderer {
         let row = bytemuck::cast_slice(&row);
         send_pixels(&mut self.data, encoder, &self.waves, COLUMNS as u32 * 8, row);
 
-        let sprites: Vec<Sprite> = sim
-            .particles
-            .iter()
-            .map(|p| {
+        let [row_x, row_y, bead_step, radius] = sim.bead_row;
+        let beads = sim.beads.iter().map(|bead| Sprite {
+            place: [
+                row_x + bead.place.value * bead_step,
+                row_y,
+                radius * bead.size.value,
+                bead.opacity.value.clamp(0.0, 1.0),
+            ],
+            shape: [BEAD, 1.0, 0.0, bead.level.value.clamp(0.0, 1.0)],
+        });
+        let sprites: Vec<Sprite> = beads
+            .filter(|sprite| sprite.place[3] > 0.004)
+            .chain(sim.particles.iter().map(|p| {
                 let speed = p.vx.hypot(p.vy);
                 let falling = matches!(p.kind, Kind::Drop | Kind::Spray);
                 // Fast drops blur into streaks, small ones the most.
@@ -756,7 +769,7 @@ impl Renderer {
                     place: [p.x, p.y, p.size, p.opacity()],
                     shape: [p.kind as u32 as f32, stretch, p.vy.atan2(p.vx), p.seed],
                 }
-            })
+            }))
             .collect();
         send(&mut self.data, encoder, &self.sprites, bytemuck::cast_slice(&sprites));
 
@@ -830,11 +843,17 @@ impl Renderer {
             ],
             gauge,
             pointer: [0.0, 0.0, sim.pointer_presence.value, sim.grab.value],
-            misc: [caustic_texel, sim.rain.value.clamp(0.0, 1.0), sim.rain_time, 0.0],
+            misc: [
+                caustic_texel,
+                sim.rain.value.clamp(0.0, 1.0),
+                sim.rain_time,
+                sim.beads[0].opacity.value.clamp(0.0, 1.0),
+            ],
             slots,
             slot_extra,
         };
         send(&mut self.data, encoder, &self.frame, bytemuck::bytes_of(&data));
+        sprites.len() as u32
     }
 
     /// Draws one frame into `output`, `size` in device pixels.
@@ -859,7 +878,8 @@ impl Renderer {
         };
         let mut encoder = self.waiting.take().unwrap_or_else(|| commands(&self.gpu));
         let rays_across = self.targets.as_ref().map_or(1, |t| t.caustics_width);
-        self.upload(&mut encoder, sim, logical.0 / rays_across as f32, GRIDS[grid]);
+        let texel = logical.0 / rays_across as f32;
+        let sprites = self.upload(&mut encoder, sim, texel, GRIDS[grid]);
         let Some(targets) = &self.targets else {
             return;
         };
@@ -892,7 +912,7 @@ impl Renderer {
             pass.draw(0..3, 0..1);
             pass.set_pipeline(&self.particles);
             pass.set_bind_group(1, &self.sprites_bind, &[]);
-            pass.draw(0..4, 0..sim.particles.len() as u32);
+            pass.draw(0..4, 0..sprites);
         });
         if fresh {
             self.soften(&mut encoder, targets, false, true);

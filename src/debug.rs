@@ -33,12 +33,13 @@ use crate::{
 
 /// `ENKI_DEBUG_SCENE="out.png key=value…"` draws the water scene into a file
 /// without opening a window. Keys: `w h scale minutes total state=idle|run|pause
-/// rest accent=<hex> light image=<path> dim settle calm pointer nodigits`.
+/// rest accent=<hex> light image=<path> dim settle calm pointer nodigits
+/// beads=<done> goal until`.
 pub fn render_scene() -> bool {
     use crate::scene::{
         gpu::{Backdrop, Gpu, Offscreen, Renderer},
         sim::Simulation,
-        Clock, ClockState, DigitsBox, Look, SceneEvent, SceneInput,
+        BeadsBox, Clock, ClockState, Day, DigitsBox, Look, SceneEvent, SceneInput,
     };
     use std::time::Instant;
 
@@ -112,6 +113,18 @@ pub fn render_scene() -> bool {
                     grabbed: false,
                     held: false,
                 }),
+            beads: options.contains_key("beads").then(|| BeadsBox {
+                center_x: number("cx", 670.),
+                center_y: h - number("floor", 34.),
+                step: number("step", 24.),
+                radius: number("radius", 6.5),
+                day: Day {
+                    done: number("beads", 0.) as u32,
+                    goal: number("goal", 8.) as u32,
+                    until_rest: number("until", 4.) as u32,
+                    set: 4,
+                },
+            }),
             calm: number("calm", 0.),
             ..SceneInput::default()
         };

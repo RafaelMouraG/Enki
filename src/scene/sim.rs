@@ -5,6 +5,7 @@
 use std::time::{Duration, Instant};
 
 use super::{
+    beads::MAX_BEADS,
     glyphs::{CAP_HEIGHT, COLON, COLON_ADVANCE, DIGIT_ADVANCE},
     wave::WaveField,
     ClockState, Look, SceneEvent, SceneInput, Tank,
@@ -85,6 +86,40 @@ impl Slot {
     }
 }
 
+/// One session of the day, on the floor of the tank.
+#[derive(Clone, Copy, Debug)]
+pub struct Bead {
+    /// From the middle of the row, in steps between beads.
+    pub place: Spring,
+    /// How much of it is filled, 0..=1.
+    pub level: Spring,
+    pub opacity: Spring,
+    /// 1 at rest; it swells when a session ends.
+    pub size: Spring,
+    /// Seconds until the drop that completes it arrives.
+    pub drop_in: Option<f32>,
+}
+
+impl Bead {
+    fn hidden() -> Self {
+        Self {
+            place: Spring::new(0.0, 1.8, 0.9),
+            level: Spring::new(0.0, 1.5, 1.0),
+            opacity: Spring::new(0.0, 1.6, 1.0),
+            size: Spring::new(1.0, 2.4, 0.32),
+            drop_in: None,
+        }
+    }
+
+    fn settled(&self) -> bool {
+        self.drop_in.is_none()
+            && self.place.settled(0.004)
+            && self.level.settled(0.01)
+            && self.opacity.settled(0.004)
+            && self.size.settled(0.004)
+    }
+}
+
 /// Small deterministic generator; the scene doesn't need better.
 #[derive(Clone, Debug)]
 struct Dice(u32);
@@ -109,6 +144,11 @@ pub struct Simulation {
     pub waves: WaveField,
     pub particles: Vec<Particle>,
     pub slots: [Slot; SLOTS],
+    pub beads: [Bead; MAX_BEADS],
+    /// The row of beads: center x and y, step and radius.
+    pub bead_row: [f32; 4],
+    /// Sessions done when the beads were last looked at.
+    beads_done: Option<u32>,
     /// Position and size of the clock: center x, center y, cap height.
     pub clock: [Spring; 3],
     pub clock_opacity: Spring,
@@ -159,6 +199,9 @@ impl Simulation {
             waves: WaveField::new(COLUMNS, input.width),
             particles: Vec::with_capacity(MAX_PARTICLES),
             slots: [Slot::hidden(); SLOTS],
+            beads: [Bead::hidden(); MAX_BEADS],
+            bead_row: [0.0; 4],
+            beads_done: None,
             clock: [0.0; 3].map(|v| Spring::new(v, 1.9, 0.92)),
             clock_opacity: Spring::new(0.0, 1.6, 1.0),
             frost: Spring::new(0.0, 0.42, 1.0),
@@ -354,6 +397,7 @@ impl Simulation {
             && self.wall_fade.settled(0.002)
             && self.flow.settled(0.002)
             && self.flash < 0.004
+            && self.beads.iter().all(Bead::settled)
             && !clock_moving
             && self.look.close_to(&self.input.look))
     }
@@ -440,6 +484,7 @@ impl Simulation {
         }
         self.move_particles(dt, flow);
         self.advance_digits(dt, now, first || instant);
+        self.advance_beads(dt, now, instant);
     }
 
     fn advance_waves(&mut self, dt: f32, flow: f32, level_speed: f32) {
@@ -682,6 +727,84 @@ impl Simulation {
         }
     }
 
+    fn advance_beads(&mut self, dt: f32, now: Instant, instant: bool) {
+        let clock = self.input.clock;
+        let mut count = 0;
+        if let Some(row) = self.input.beads {
+            self.bead_row = [row.center_x, row.center_y, row.step, row.radius];
+            let places = row.day.places();
+            count = places.len();
+            let done = row.day.done;
+            // The bead after the finished ones follows the timer.
+            let filling = if clock.rest || clock.state == ClockState::Idle {
+                0.0
+            } else {
+                let total = clock.total.as_secs_f32().max(1e-3);
+                1.0 - (clock.remaining(now).as_secs_f32() / total).clamp(0.0, 1.0)
+            };
+            let before = self.beads_done.replace(done);
+            let still = self.still();
+            for (ix, (bead, place)) in self.beads.iter_mut().zip(places).enumerate() {
+                let unseen = bead.opacity.value < 0.02;
+                bead.place.target = place;
+                bead.level.target = match (ix as u32).cmp(&done) {
+                    std::cmp::Ordering::Less => 1.0,
+                    std::cmp::Ordering::Equal => filling,
+                    std::cmp::Ordering::Greater => 0.0,
+                };
+                if unseen || instant {
+                    bead.place.jump(place);
+                    bead.level.jump(bead.level.target);
+                } else if !still && before.is_some_and(|n| (n..done).contains(&(ix as u32))) {
+                    bead.drop_in = Some(0.0);
+                }
+            }
+            self.drop_into_beads();
+        }
+        for (ix, bead) in self.beads.iter_mut().enumerate() {
+            bead.opacity.target = if ix < count { 1.0 } else { 0.0 };
+            // Gone before the page that comes in needs the space.
+            bead.opacity.set_frequency(if ix < count { 1.6 } else { 3.4 });
+            if instant {
+                bead.opacity.jump(bead.opacity.target);
+                bead.size.jump(1.0);
+                bead.drop_in = None;
+            }
+            if let Some(left) = &mut bead.drop_in {
+                // It stays as it was until the drop is there.
+                *left -= dt;
+                bead.level.target = bead.level.value;
+                if *left <= 0.0 {
+                    bead.drop_in = None;
+                    bead.level.target = 1.0;
+                    bead.size.velocity = 7.0;
+                }
+            }
+            bead.place.step(dt);
+            bead.level.step(dt);
+            bead.opacity.step(dt);
+            bead.size.step(dt);
+        }
+    }
+
+    /// The last drop of a finished session falls all the way down and closes its
+    /// bead.
+    fn drop_into_beads(&mut self) {
+        const FROM: f32 = -20.0;
+        const SPEED: f32 = 200.0;
+        let [center_x, center_y, step, _] = self.bead_row;
+        for ix in 0..MAX_BEADS {
+            if self.beads[ix].drop_in != Some(0.0) {
+                continue;
+            }
+            let fall = center_y - FROM;
+            let time = ((SPEED * SPEED + 2.0 * GRAVITY * fall).sqrt() - SPEED) / GRAVITY;
+            self.beads[ix].drop_in = Some(time.max(0.01));
+            let x = center_x + self.beads[ix].place.value * step;
+            self.spawn(Kind::Drop, x, FROM, 0.0, SPEED, 5.0, 4.0);
+        }
+    }
+
     /// Size of one em, in logical pixels.
     pub fn em(&self) -> f32 {
         self.clock[2].value / CAP_HEIGHT
@@ -711,7 +834,7 @@ pub fn clock_text(remaining: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene::{Clock, DigitsBox, GaugeBox};
+    use crate::scene::{BeadsBox, Clock, Day, DigitsBox, GaugeBox};
 
     fn input(state: ClockState, rest: bool) -> SceneInput {
         let now = Instant::now();
@@ -880,6 +1003,79 @@ mod tests {
         assert!(sim.slots[4].morph < 1.0, "2 is melting into 0");
         run(&mut sim, 1.0);
         assert!(sim.slots.iter().all(|s| s.morph >= 1.0));
+    }
+
+    fn with_beads(state: ClockState, rest: bool, done: u32) -> SceneInput {
+        SceneInput {
+            beads: Some(BeadsBox {
+                center_x: 670.0,
+                center_y: 680.0,
+                step: 24.0,
+                radius: 6.5,
+                day: Day {
+                    done,
+                    goal: 8,
+                    until_rest: 4,
+                    set: 4,
+                },
+            }),
+            ..input(state, rest)
+        }
+    }
+
+    #[test]
+    fn beads_follow_the_day() {
+        let mut half = with_beads(ClockState::Running, false, 2);
+        half.clock.ends_at = Some(half.now + half.clock.total / 2);
+        let mut sim = Simulation::new(half);
+        run(&mut sim, 0.1);
+        let levels = |sim: &Simulation| [0, 1, 2, 3].map(|ix| sim.beads[ix].level.value);
+        let [first, second, third, fourth] = levels(&sim);
+        assert_eq!((first, second, fourth), (1.0, 1.0, 0.0));
+        assert!((third - 0.5).abs() < 0.02, "half way: {third}");
+        // Somewhere else in the app they're gone, and nothing falls into them.
+        sim.update(input(ClockState::Running, false));
+        run(&mut sim, 2.0);
+        assert!(sim.beads.iter().all(|bead| bead.opacity.value < 0.01));
+        sim.update(with_beads(ClockState::Idle, false, 3));
+        run(&mut sim, 0.1);
+        assert_eq!(levels(&sim), [1.0, 1.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn a_drop_closes_the_bead_of_a_finished_session() {
+        let mut sim = Simulation::new(with_beads(ClockState::Paused, false, 0));
+        run(&mut sim, 1.0);
+        let mut done = with_beads(ClockState::Idle, true, 1);
+        done.clock.remaining = Duration::from_secs(300);
+        sim.frost.jump(0.0);
+        sim.update(done);
+        run(&mut sim, 0.05);
+        assert!(sim.particles.iter().any(|p| p.kind == Kind::Drop));
+        assert!(sim.beads[0].level.value < 0.1, "it hasn't landed yet");
+        assert!(sim.lively());
+        run(&mut sim, 0.9);
+        let widest = (0..20)
+            .map(|_| {
+                run(&mut sim, 0.017);
+                sim.beads[0].size.value
+            })
+            .fold(0.0, f32::max);
+        assert!(widest > 1.1, "it swells: {widest}");
+        run(&mut sim, 4.0);
+        assert!(sim.beads[0].level.value > 0.99);
+        assert!((sim.beads[0].size.value - 1.0).abs() < 0.01);
+
+        // Without motion it's simply full.
+        let mut still = with_beads(ClockState::Idle, false, 0);
+        still.reduce_motion = true;
+        let mut sim = Simulation::new(still);
+        run(&mut sim, 0.1);
+        still.beads = with_beads(ClockState::Idle, false, 1).beads;
+        sim.update(still);
+        run(&mut sim, 0.02);
+        assert_eq!(sim.beads[0].level.value, 1.0);
+        assert!(sim.resting());
     }
 
     #[test]

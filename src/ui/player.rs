@@ -20,8 +20,9 @@ use crate::{
     },
 };
 
-/// The card's contents; callers give it a background. The large one is a row, the
-/// small one has the controls below, so the sidebar has room for the title.
+/// The card's contents; callers give it a background. The large one is a row, no
+/// wider than its title needs; the small one has the controls below, so the
+/// sidebar has room for the title.
 pub fn contents(
     np: &NowPlaying,
     model: &Entity<Enki>,
@@ -137,12 +138,12 @@ pub fn contents(
         .min_w_0()
         .items_center()
         .gap(px(if large { 12. } else { 10. }))
-        .child(art)
+        .child(div().flex_none().child(art))
         .child(
             div()
                 .flex()
                 .flex_col()
-                .flex_1()
+                .map(|d| if large { d.flex_initial() } else { d.flex_1() })
                 .min_w_0()
                 .child(
                     div()
@@ -162,9 +163,10 @@ pub fn contents(
     if large {
         whole
             .items_center()
-            .gap(px(12.))
-            .child(track.flex_1())
-            .child(controls)
+            .justify_between()
+            .gap(px(20.))
+            .child(track.flex_initial())
+            .child(controls.flex_none())
     } else {
         whole.flex_col().gap(px(4.)).child(track).child(controls)
     }

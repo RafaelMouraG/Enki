@@ -26,7 +26,7 @@ struct Frame {
     digits: vec4f,        // center x, center y, em, opacity
     gauge: vec4f,         // x, y, radius, opacity
     pointer: vec4f,       // x, y, presence, float grabbed
-    misc: vec4f,          // width of a caustics texel, rain, rain clock
+    misc: vec4f,          // width of a caustics texel, rain, rain clock, beads on the floor
     slots: array<vec4f, 8>,      // from, to, morph, x (ems)
     slot_extra: array<vec4f, 8>, // opacity, rise (ems)
 };

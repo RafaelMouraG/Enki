@@ -10,7 +10,9 @@
 //! - [`stage`] runs both on a thread and shows the result
 //! - [`look`] picks the colors
 //! - [`glyphs`] turns the clock font into distance fields
+//! - [`beads`] lays out the day's sessions on the tank's floor
 
+pub mod beads;
 pub mod glyphs;
 pub mod gpu;
 mod look;
@@ -25,6 +27,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+pub use beads::{BeadsBox, Day};
 pub use glyphs::CAP_HEIGHT;
 pub use look::{water_tones, Look};
 pub use stage::{Output, Stage, Wall};
@@ -50,7 +53,8 @@ pub fn has_own_layer() -> bool {
 /// The top of the scale on the side of the tank.
 pub const GAUGE_MINUTES: f32 = 90.0;
 
-/// Where the water can be: `top` is the 90 minute mark, `bottom` is empty.
+/// Where the water can be: `top` is the 90 minute mark, `bottom` is empty. A
+/// little is always left, over the beads on the floor.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tank {
     pub top: f32,
@@ -61,7 +65,7 @@ impl Tank {
     pub fn for_height(height: f32) -> Self {
         Self {
             top: 92.0,
-            bottom: (height - 24.0).max(140.0),
+            bottom: (height - 58.0).max(140.0),
         }
     }
 
@@ -170,6 +174,7 @@ pub struct SceneInput {
     pub clock: Clock,
     pub digits: Option<DigitsBox>,
     pub gauge: Option<GaugeBox>,
+    pub beads: Option<BeadsBox>,
     /// 1 turns the scene into a soft backdrop for other pages.
     pub calm: f32,
     pub reduce_motion: bool,
@@ -197,6 +202,7 @@ impl Default for SceneInput {
             clock: Clock::default(),
             digits: None,
             gauge: None,
+            beads: None,
             calm: 0.0,
             reduce_motion: false,
             active: true,

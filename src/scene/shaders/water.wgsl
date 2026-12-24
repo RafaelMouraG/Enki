@@ -350,6 +350,9 @@ fn wet(p: vec2f) -> vec3f {
     c += f.glow.rgb * tone * (light - 1.0) * fade * gain;
     c = freeze(c, ice, depth);
     c += f.glow.rgb * f.shallow.rgb * max(shafts - 1.08, 0.0) * exp(-depth / 380.0) * 0.20 * (1.0 - 0.6 * f.state.w);
+    // Little light gets to the floor, so what lies there stands out.
+    let bed = smoothstep(104.0, 24.0, f.view.y - p.y) * f.misc.w * (1.0 - f.state.w);
+    c *= 1.0 - 0.56 * bed;
 
     // The submerged part of the digits: magnified, so it breaks at the
     // waterline like a straw in a glass.

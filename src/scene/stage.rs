@@ -3,8 +3,8 @@
 //! interface never waits for the GPU.
 //!
 //! Each GPUI frame describes what it wants with [`Stage::begin`], fills in where
-//! the digits and the scale ended up while painting, and hands it over with
-//! [`Stage::commit`].
+//! the digits, the scale and the beads ended up while painting, and hands it over
+//! with [`Stage::commit`].
 
 use std::{
     cell::Cell,
@@ -20,7 +20,7 @@ use image::{Frame, RgbaImage};
 use super::{
     gpu::{Backdrop, Gpu, Offscreen, Renderer},
     sim::Simulation,
-    ClockState, DigitsBox, GaugeBox, Quality, SceneEvent, SceneInput,
+    BeadsBox, ClockState, DigitsBox, GaugeBox, Quality, SceneEvent, SceneInput,
 };
 use crate::native::SceneLayer;
 
@@ -171,7 +171,7 @@ impl Stage {
         self.shared.wake.notify_one();
     }
 
-    /// Starts describing a frame. Digits and scale stay hidden unless placed.
+    /// Starts describing a frame. Digits, scale and beads stay hidden unless placed.
     pub fn begin(&self, input: SceneInput) {
         self.next.set(input);
     }
@@ -185,6 +185,12 @@ impl Stage {
     pub fn place_gauge(&self, gauge: GaugeBox) {
         let mut next = self.next.get();
         next.gauge = Some(gauge);
+        self.next.set(next);
+    }
+
+    pub fn place_beads(&self, beads: BeadsBox) {
+        let mut next = self.next.get();
+        next.beads = Some(beads);
         self.next.set(next);
     }
 

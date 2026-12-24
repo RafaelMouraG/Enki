@@ -43,7 +43,6 @@ icons! {
     ChevronDown => "chevron-down",
     ChevronUp => "chevron-up",
     Clock => "clock",
-    Coffee => "coffee",
     Drop => "drop",
     DropFill => "drop-fill",
     Expand => "expand",

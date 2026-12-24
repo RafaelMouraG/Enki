@@ -15,7 +15,7 @@ use gpui::{
 
 use crate::{
     native::{self, SceneLayer},
-    scene::{self, DigitsBox, Look, Output, SceneEvent, SceneInput, Stage, Wall},
+    scene::{self, BeadsBox, Day, DigitsBox, Look, Output, SceneEvent, SceneInput, Stage, Wall},
     state::{self, Enki},
     theme::{display_font, Theme},
 };
@@ -228,6 +228,26 @@ impl Tide {
             .child(place)
             .child(stand_in)
             .into_any_element()
+    }
+
+    /// Reserves room for the day's beads; the scene lays them there.
+    pub fn beads(&self, day: Day, step: f32, radius: f32) -> AnyElement {
+        let tide = self.clone();
+        canvas(
+            |_, _, _| {},
+            move |bounds, _, _, _| {
+                let center = bounds.center() - tide.offset;
+                tide.stage.place_beads(BeadsBox {
+                    center_x: center.x.into(),
+                    center_y: center.y.into(),
+                    step,
+                    radius,
+                    day,
+                });
+            },
+        )
+        .size_full()
+        .into_any_element()
     }
 
     /// Lets the water feel the pointer inside this element's parent.

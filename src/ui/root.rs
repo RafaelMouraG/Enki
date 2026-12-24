@@ -283,7 +283,6 @@ pub struct RootView {
     pub new_task_estimate: u32,
     pub editing_task: Option<String>,
     pub edit_task_input: Entity<TextInput>,
-    pub intention_input: Entity<TextInput>,
     /// Which dropdown in the settings page is open.
     pub open_menu: Option<SharedString>,
     pub drag: WindowDrag,
@@ -293,21 +292,61 @@ pub struct RootView {
     /// This frame's connection to the water scene, when it's on.
     pub tide: Option<Tide>,
     water: Water,
-    /// 1 with the sidebar out, 0 with it tucked away.
-    sidebar_slide: Spring,
-    last_frame: Instant,
+    pub parts: Parts,
     rounded_wallpaper: RoundedWallpaperCache,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
+}
+
+/// Parts of the window that come and go: 1 in place, 0 away.
+pub struct Parts {
+    pub sidebar: Spring,
+    /// The line about the session under way, instead of the phase switch.
+    pub underway: Spring,
+    /// The scale, while it sets how long a session will be.
+    pub scale: Spring,
+    last: Instant,
+}
+
+impl Parts {
+    fn new(sidebar_open: bool) -> Self {
+        let sidebar = f32::from(u8::from(sidebar_open));
+        Self {
+            sidebar: Spring::new(sidebar, 1.7, 0.92),
+            underway: Spring::new(0., 1.5, 1.),
+            scale: Spring::new(1., 1.2, 1.),
+            last: Instant::now(),
+        }
+    }
+
+    /// Moves everything along; true while something is still on its way.
+    fn step(&mut self, sidebar: bool, underway: bool, scale: bool, instant: bool) -> bool {
+        let now = Instant::now();
+        let dt = now.saturating_duration_since(self.last).as_secs_f32();
+        self.last = now;
+        let mut moving = false;
+        for (part, shown) in [
+            (&mut self.sidebar, sidebar),
+            (&mut self.underway, underway),
+            (&mut self.scale, scale),
+        ] {
+            part.target = f32::from(u8::from(shown));
+            if instant || part.settled(0.001) {
+                part.jump(part.target);
+            } else {
+                part.step(dt.min(1. / 30.));
+                moving = true;
+            }
+        }
+        moving
+    }
 }
 
 impl RootView {
     pub fn new(model: Entity<Enki>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let task_input = cx.new(|cx| TextInput::new("Adicionar tarefa…", cx));
         let edit_task_input = cx.new(|cx| TextInput::new("Título da tarefa…", cx));
-        let intention_input = cx.new(|cx| TextInput::new("No que você vai focar?", cx));
-
-        let sidebar_out = f32::from(u8::from(model.read(cx).settings.sidebar_open));
+        let parts = Parts::new(model.read(cx).settings.sidebar_open);
         let subscriptions = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
             // The water slows down in windows nobody is using.
@@ -346,13 +385,6 @@ impl RootView {
                 }
                 TextInputEvent::Changed => {}
             }),
-            cx.subscribe(&intention_input, |this, input, event, cx| match event {
-                TextInputEvent::Changed | TextInputEvent::Submit => {
-                    let text = input.read(cx).text().to_string();
-                    this.model.update(cx, |m, cx| m.set_intention(text, cx));
-                }
-                TextInputEvent::Cancel => {}
-            }),
         ];
 
         Self {
@@ -361,7 +393,6 @@ impl RootView {
             new_task_estimate: 1,
             editing_task: None,
             edit_task_input,
-            intention_input,
             // Dev helper for screenshots of an open dropdown.
             open_menu: cfg!(debug_assertions)
                 .then(|| std::env::var("ENKI_DEBUG_MENU").ok())
@@ -372,8 +403,7 @@ impl RootView {
             scrolled_page: Page::Timer,
             tide: None,
             water: Water::default(),
-            sidebar_slide: Spring::new(sidebar_out, 1.7, 0.92),
-            last_frame: Instant::now(),
+            parts,
             rounded_wallpaper: RoundedWallpaperCache::default(),
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -399,27 +429,30 @@ impl RootView {
         cx.notify();
     }
 
+    /// `title` goes at the start and `heading` in the middle.
     fn titlebar(
         &self,
-        title: AnyElement,
-        sidebar_open: bool,
-        slide: f32,
+        title: Option<AnyElement>,
+        heading: Option<AnyElement>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
-        let model = self.model.clone();
         let client_decorated = matches!(window.window_decorations(), Decorations::Client { .. });
-        let lights = cfg!(target_os = "macos");
-
-        let sidebar_btn = (!sidebar_open).then(|| {
+        // Clear of the traffic lights once the sidebar isn't under them.
+        let start = if cfg!(target_os = "macos") {
+            TRAFFIC_LIGHTS_WIDTH + (20. - TRAFFIC_LIGHTS_WIDTH) * self.parts.sidebar.value
+        } else {
+            20.
+        };
+        let sidebar_btn = (!self.model.read(cx).settings.sidebar_open).then(|| {
             icon_button(
                 "titlebar-sidebar",
                 Icon::PanelLeft,
                 &theme,
                 window,
                 cx,
-                on_model(&model, |m, cx| {
+                on_model(&self.model, |m, cx| {
                     m.update_settings(cx, |s| s.sidebar_open = !s.sidebar_open)
                 }),
             )
@@ -438,14 +471,7 @@ impl RootView {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(8.))
             .h(px(TITLEBAR_HEIGHT))
-            .pr(px(12.))
-            .pl(px(if lights {
-                TRAFFIC_LIGHTS_WIDTH + (20. - TRAFFIC_LIGHTS_WIDTH) * slide
-            } else {
-                20.
-            }))
             .window_control_area(WindowControlArea::Drag)
             .when(client_decorated, |d| self.drag.attach(d))
             .on_click(|event, window, _| {
@@ -458,34 +484,44 @@ impl RootView {
                     }
                 }
             })
-            .children(sidebar_btn)
-            .child(title)
-            .child(div().flex_1())
-            .child(mini_btn)
-            .when(client_decorated, |d| d.child(window_controls(&theme)))
+            // Two sides of the same width, so the middle is the middle. Padding of
+            // their own would count on top of it.
+            .child(
+                div().flex_1().min_w_0().child(
+                    div()
+                        .flex()
+                        .w_full()
+                        .items_center()
+                        .gap(px(8.))
+                        .pl(px(start))
+                        .children(sidebar_btn)
+                        .children(title),
+                ),
+            )
+            .children(heading)
+            .child(
+                div().flex_1().min_w_0().child(
+                    div()
+                        .flex()
+                        .w_full()
+                        .items_center()
+                        .justify_end()
+                        .gap(px(8.))
+                        .pr(px(12.))
+                        .child(mini_btn)
+                        .when(client_decorated, |d| d.child(window_controls(&theme))),
+                ),
+            )
     }
 
     /// Pages start with their name in large type. The title bar repeats it once
-    /// that has scrolled away.
-    fn page_title(&self, cx: &App) -> AnyElement {
+    /// that has scrolled away. The timer needs no name.
+    fn page_title(&self, cx: &App) -> Option<AnyElement> {
         let theme = Theme::get(cx);
         let enki = self.model.read(cx);
-        let shown = if enki.page == Page::Timer {
-            1.
-        } else {
-            ((-f32::from(self.scroll.offset().y) - 26.) / 22.).clamp(0., 1.)
-        };
+        let shown = ((-f32::from(self.scroll.offset().y) - 26.) / 22.).clamp(0., 1.);
         let (glyph, title): (Icon, SharedString) = match enki.page {
-            Page::Timer => match enki.timer.phase() {
-                Phase::Focus => (
-                    Icon::Timer,
-                    enki.current_task_title()
-                        .map(|t| SharedString::from(t.to_string()))
-                        .unwrap_or_else(|| "Sessão de foco".into()),
-                ),
-                Phase::ShortBreak => (Icon::Coffee, "Pausa curta".into()),
-                Phase::LongBreak => (Icon::Coffee, "Pausa longa".into()),
-            },
+            Page::Timer => return None,
             Page::Tasks => (Icon::ListChecks, "Tarefas".into()),
             Page::Stats => (Icon::Chart, "Estatísticas".into()),
             Page::Wrapped => (Icon::Music, "Wrapped".into()),
@@ -494,7 +530,7 @@ impl RootView {
                 format!("Configurações · {}", section.label()).into(),
             ),
         };
-        div()
+        let title = div()
             .flex()
             .items_center()
             .gap(px(8.))
@@ -505,8 +541,8 @@ impl RootView {
             .opacity(shown)
             .top(px(5. * (1. - shown)))
             .child(icon(glyph).text_color(theme.accent_text))
-            .child(div().min_w_0().ellipsis_child(title))
-            .into_any_element()
+            .child(div().min_w_0().ellipsis_child(title));
+        Some(title.into_any_element())
     }
 
     /// The wallpaper drawn by GPUI. When a native backdrop is active (macOS
@@ -792,24 +828,6 @@ impl RootView {
         self.water = water;
         Some(tide)
     }
-
-    /// Moves the sidebar along and returns how far out it is.
-    fn slide_sidebar(&mut self, open: bool, window: &Window, cx: &App) -> f32 {
-        let now = Instant::now();
-        let dt = now.saturating_duration_since(self.last_frame).as_secs_f32();
-        self.last_frame = now;
-        let slide = &mut self.sidebar_slide;
-        slide.target = f32::from(u8::from(open));
-        if Theme::get(cx).reduce_motion {
-            slide.jump(slide.target);
-        } else if !slide.settled(0.001) {
-            slide.step(dt.min(1. / 30.));
-            window.request_animation_frame();
-        } else {
-            slide.jump(slide.target);
-        }
-        slide.value
-    }
 }
 
 /// Brings a page in: it rises a little while fading in, glass included.
@@ -820,18 +838,10 @@ fn entrance(key: &str, page: AnyElement, theme: &Theme) -> AnyElement {
         return holder.child(page).into_any_element();
     }
     let shown = Rc::new(Cell::new(0.));
-    let fade = |alpha: Rc<Cell<f32>>| {
-        canvas(
-            |_, _, _| {},
-            move |_, _, window, _| native::glass_fade(window, alpha.get()),
-        )
-        .absolute()
-        .size_0()
-    };
     holder
-        .child(fade(shown.clone()))
+        .child(glass_alpha(shown.clone()))
         .child(page)
-        .child(fade(Rc::new(Cell::new(1.))))
+        .child(glass_alpha(Rc::new(Cell::new(1.))))
         .with_animation(
             SharedString::from(format!("page-{key}")),
             Animation::new(Duration::from_millis(340)).with_easing(ease_out_cubic),
@@ -841,6 +851,26 @@ fn entrance(key: &str, page: AnyElement, theme: &Theme) -> AnyElement {
             },
         )
         .into_any_element()
+}
+
+/// Fades something together with the glass under it.
+pub fn faded(alpha: f32, child: AnyElement) -> impl IntoElement {
+    div()
+        .flex_none()
+        .opacity(alpha)
+        .child(glass_alpha(Rc::new(Cell::new(alpha))))
+        .child(child)
+        .child(glass_alpha(Rc::new(Cell::new(1.))))
+}
+
+/// How opaque the glass after this is.
+fn glass_alpha(alpha: Rc<Cell<f32>>) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |_, _, window, _| native::glass_fade(window, alpha.get()),
+    )
+    .absolute()
+    .size_0()
 }
 
 fn page_key(page: Page) -> String {
@@ -1016,9 +1046,10 @@ impl Focusable for RootView {
 
 impl Render for RootView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (page, sidebar_open) = {
+        let (page, sidebar_open, idle, phase) = {
             let enki = self.model.read(cx);
-            (enki.page, enki.settings.sidebar_open)
+            let timer = &enki.timer;
+            (enki.page, enki.settings.sidebar_open, timer.is_idle(), timer.phase())
         };
         if page != self.scrolled_page {
             // Every page starts at its top, with a handle of its own.
@@ -1057,8 +1088,13 @@ impl Render for RootView {
             }
         }
         let inner_size = (f32::from(inner.width).max(1.), f32::from(inner.height).max(1.));
-        let slide = self.slide_sidebar(sidebar_open, window, cx);
-        let sliding = !self.sidebar_slide.settled(0.001);
+        let sets_length = idle && phase == Phase::Focus;
+        let instant = Theme::get(cx).reduce_motion;
+        if self.parts.step(sidebar_open, !idle, sets_length, instant) {
+            window.request_animation_frame();
+        }
+        let slide = self.parts.sidebar.value;
+        let sliding = !self.parts.sidebar.settled(0.001);
         self.tide = self.begin_water(inner_size, offset, window, cx).map(|tide| Tide {
             // The digits ride along with the page instead of trailing behind it.
             live: tide.live || sliding,
@@ -1068,8 +1104,9 @@ impl Render for RootView {
         let title = self.page_title(cx);
         let background = self.background(corners, inner_size, cx);
         let shades = self.shades(corners, cx);
+        let heading = (page == Page::Timer).then(|| timer_page::heading(self, window, cx));
         let titlebar = self
-            .titlebar(title, sidebar_open, slide, window, cx)
+            .titlebar(title, heading, window, cx)
             .into_any_element();
         let body: AnyElement = match page {
             Page::Timer => timer_page::render(self, window, cx),

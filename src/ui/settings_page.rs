@@ -1,17 +1,19 @@
 //! Settings, laid out like Zeron's: section title, labeled cards of rows.
 
 use gpui::{
-    anchored, deferred, div, img, prelude::*, px, AnyElement, App, Context, Corner, Entity,
-    FontWeight, Hsla, ImageSource, ObjectFit, PathPromptOptions, SharedString, Window,
+    anchored, deferred, div, img, linear_color_stop, linear_gradient, prelude::*, px, AnyElement,
+    App, Context, Corner, Div, Entity, FontWeight, Hsla, ImageSource, ObjectFit, PathPromptOptions,
+    SharedString, Window,
 };
 
 use crate::{
     assets::Icon,
+    color::from_linear,
     notify,
-    scene::{self, Quality},
+    scene::{self, Look, Quality},
     settings::{Accent, BackgroundEffect, ColorScheme, Glass, Settings, Sound},
     state::{Enki, SettingsSection},
-    theme::{radius, with_alpha, Theme},
+    theme::{display_font, radius, with_alpha, Theme},
     ui::{
         components::{
             button, card, icon, icon_sized, keycap, page_title, section_label, setting_row, slider,
@@ -269,6 +271,87 @@ fn general(view: &mut RootView, window: &mut Window, cx: &mut Context<RootView>)
     ]
 }
 
+/// A miniature of the timer in one scheme, or half of it. `ends` says which of
+/// the left and right corners are the preview's own.
+fn tank_preview(dark: bool, ends: (bool, bool), theme: &Theme) -> Div {
+    let colors = Look::new(theme.accent, dark, theme.scrim, 0.);
+    let [air_top, air_low, shallow, deep, ink] = [
+        colors.air_top,
+        colors.air_low,
+        colors.shallow,
+        colors.deep,
+        colors.ink,
+    ]
+    .map(from_linear);
+    let corner = radius::LG;
+    let whole = ends == (true, true);
+    let pane = with_alpha(gpui::white(), if dark { 0.11 } else { 0.5 });
+    let line = with_alpha(ink, 0.3);
+    let round = move |d: Div, top: bool, bottom: bool| {
+        d.when(top && ends.0, |d| d.rounded_tl(corner))
+            .when(top && ends.1, |d| d.rounded_tr(corner))
+            .when(bottom && ends.0, |d| d.rounded_bl(corner))
+            .when(bottom && ends.1, |d| d.rounded_br(corner))
+    };
+    round(div(), true, true)
+        .relative()
+        .flex_1()
+        .h_full()
+        .bg(linear_gradient(
+            180.,
+            linear_color_stop(air_top, 0.),
+            linear_color_stop(air_low, 0.6),
+        ))
+        .child(
+            round(div(), false, true)
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .top(px(58.))
+                .border_t_1()
+                .border_color(with_alpha(gpui::white(), 0.65))
+                .bg(linear_gradient(
+                    180.,
+                    linear_color_stop(shallow, 0.),
+                    linear_color_stop(deep, 1.),
+                )),
+        )
+        .when(ends.0, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .left(px(7.))
+                    .top(px(7.))
+                    .bottom(px(7.))
+                    .w(px(38.))
+                    .rounded(px(7.))
+                    .bg(pane)
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .p(px(7.))
+                    .children([18., 24., 20., 24.].map(|w| {
+                        div().h(px(3.)).w(px(w)).rounded_full().bg(line)
+                    })),
+            )
+        })
+        .child(
+            div()
+                .absolute()
+                .top(px(37.))
+                .left(px(if ends.0 { 45. } else { 0. }))
+                .right_0()
+                .flex()
+                .justify_center()
+                .text_size(px(if whole { 30. } else { 22. }))
+                .line_height(px(36.))
+                .font(display_font())
+                .text_color(ink)
+                .child("25"),
+        )
+}
+
 fn scheme_tile(
     id: &'static str,
     scheme: ColorScheme,
@@ -281,64 +364,30 @@ fn scheme_tile(
         ColorScheme::Light => ("Claro", Icon::Sun),
         ColorScheme::Dark => ("Escuro", Icon::Moon),
     };
-    // A miniature window: sidebar lines + content lines.
-    let mock = |bg: u32, side: u32, line: u32, panel: u32| {
-        let line_color: Hsla = gpui::rgb(line).into();
-        div()
-            .flex()
-            .flex_1()
-            .h_full()
-            .bg(gpui::rgb(bg))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.))
-                    .w(px(40.))
-                    .p(px(9.))
-                    .bg(gpui::rgb(side))
-                    .children((0..4).map(move |i| {
-                        div()
-                            .h(px(3.))
-                            .w(px(if i == 0 { 16. } else { 22. }))
-                            .rounded_full()
-                            .bg(line_color)
-                    })),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .gap(px(6.))
-                    .m(px(8.))
-                    .p(px(9.))
-                    .rounded(px(5.))
-                    .bg(gpui::rgb(panel))
-                    .children([0.6, 0.9, 0.75, 0.5].into_iter().map(move |w| {
-                        div()
-                            .h(px(3.))
-                            .w(gpui::relative(w))
-                            .rounded_full()
-                            .bg(line_color)
-                    })),
-            )
-    };
-    let light = || mock(0xf3f4f6, 0xf3f4f6, 0xc9ced4, 0xffffff);
-    let dark = || mock(0x0d0f12, 0x0d0f12, 0x3a4048, 0x050607);
     let preview = div()
+        .relative()
         .flex()
-        .h(px(104.))
+        .h(px(108.))
         .w_full()
-        .rounded(radius::MD)
-        .overflow_hidden()
-        .border_2()
-        .border_color(if selected { theme.accent } else { theme.border })
         .map(|d| match scheme {
-            ColorScheme::System => d.child(light()).child(dark()),
-            ColorScheme::Light => d.child(light()),
-            ColorScheme::Dark => d.child(dark()),
-        });
+            ColorScheme::System => d
+                .child(tank_preview(false, (true, false), theme))
+                .child(tank_preview(true, (false, true), theme)),
+            ColorScheme::Light => d.child(tank_preview(false, (true, true), theme)),
+            ColorScheme::Dark => d.child(tank_preview(true, (true, true), theme)),
+        })
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(radius::LG)
+                .map(|d| if selected { d.border_2() } else { d.border_1() })
+                .border_color(if selected {
+                    theme.accent
+                } else {
+                    theme.border_strong
+                }),
+        );
     div()
         .id(id)
         .flex()

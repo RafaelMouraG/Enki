@@ -29,10 +29,6 @@ impl WaveField {
         &self.height
     }
 
-    pub fn velocities(&self) -> &[f32] {
-        &self.velocity
-    }
-
     pub fn set_width(&mut self, width: f32) {
         self.width = width.max(1.0);
     }
@@ -100,8 +96,9 @@ impl WaveField {
         }
     }
 
-    /// Largest movement anywhere, to know when the surface is at rest.
-    pub fn energy(&self) -> f32 {
+    /// Largest movement anywhere.
+    #[cfg(test)]
+    fn energy(&self) -> f32 {
         let still = |v: &f32| v.abs();
         let tallest = self.height.iter().map(still).fold(0.0, f32::max);
         let fastest = self.velocity.iter().map(still).fold(0.0, f32::max);

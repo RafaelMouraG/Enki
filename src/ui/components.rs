@@ -897,6 +897,77 @@ pub fn section_label(theme: &Theme, text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
+/// A section's label with something about it on the right.
+pub fn section_header(
+    theme: &Theme,
+    text: impl Into<SharedString>,
+    about: impl IntoElement,
+) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap_x(px(12.))
+        .child(section_label(theme, text))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(12.5))
+                .text_color(theme.text_muted)
+                .child(about),
+        )
+}
+
+/// A headline number, with its digits large and its units small: `2 h 16 min`.
+pub fn figure(value: &str, size: f32, theme: &Theme) -> Div {
+    div()
+        .flex()
+        .items_baseline()
+        .gap(px(size * 0.15))
+        .whitespace_nowrap()
+        .children(value.split_whitespace().enumerate().map(|(ix, word)| {
+            let number = word.starts_with(|c: char| c.is_ascii_digit());
+            div()
+                .when(number && ix > 0, |d| d.ml(px(size * 0.12)))
+                .map(|d| {
+                    if number {
+                        d.text_size(px(size))
+                            .line_height(px(size * 1.15))
+                            .font(display_font())
+                            .text_color(theme.text)
+                    } else {
+                        d.text_size(px((size * 0.5).max(12.)))
+                            .text_color(theme.text_muted)
+                    }
+                })
+                .child(SharedString::from(word.to_string()))
+        }))
+}
+
+/// A [`figure`] that counts up from zero when it first shows.
+pub fn count_up(
+    id: impl Into<SharedString>,
+    value: f32,
+    size: f32,
+    theme: &Theme,
+    format: impl Fn(f32) -> String + 'static,
+) -> AnyElement {
+    if theme.reduce_motion {
+        return figure(&format(value), size, theme).into_any_element();
+    }
+    let theme = theme.clone();
+    div()
+        .with_animation(
+            id.into(),
+            Animation::new(Duration::from_millis(900)).with_easing(|t| 1. - (1. - t).powi(4)),
+            move |el, t| el.child(figure(&format(value * t), size, &theme)),
+        )
+        .into_any_element()
+}
+
 /// `−  25 min  +`
 pub fn stepper(
     id: impl Into<SharedString>,

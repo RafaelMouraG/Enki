@@ -128,6 +128,22 @@ impl Look {
     }
 }
 
+/// Water for the parts of the interface that GPUI draws: the line at the surface,
+/// the top and the bottom. Stronger than the scene's, to stand out against it.
+pub fn water_tones(accent: Hsla, dark: bool) -> [Hsla; 3] {
+    let accent = Oklch::from(accent);
+    let chroma = accent.c.min(0.17);
+    let (lit, body, _) = hue_turns(accent.h);
+    let tone = |l: f32, c: f32, turn: f32| {
+        Oklch::new(l, chroma * c, accent.h).turn(turn).hsla()
+    };
+    if dark {
+        [tone(0.95, 0.30, lit), tone(0.82, 0.78, lit * 0.7), tone(0.63, 1.0, body)]
+    } else {
+        [tone(0.93, 0.35, lit), tone(0.71, 0.86, lit * 0.7), tone(0.55, 1.0, body)]
+    }
+}
+
 /// How far the hue turns for lit, average and deep water, in degrees. Lit
 /// water leans to the nearest bright hue (yellow, cyan, pink) and deep water to
 /// the nearest dark one, the way painters shade: blue goes from azure to

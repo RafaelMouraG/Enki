@@ -232,11 +232,6 @@ impl Simulation {
                     }
                 }
             }
-            SceneEvent::Drop { x, y } => {
-                if !self.still() {
-                    self.spawn(Kind::Drop, x, y, 0.0, 120.0, 4.6, 4.0);
-                }
-            }
             SceneEvent::Slosh { dx } => {
                 if !self.still() {
                     self.waves.tilt((dx * 7.0).clamp(-260.0, 260.0));

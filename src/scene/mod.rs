@@ -25,7 +25,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-pub use look::Look;
+pub use look::{water_tones, Look};
 pub use stage::{Output, Stage, Wall};
 
 /// Cleared when a scene couldn't be drawn on this machine.
@@ -232,8 +232,6 @@ pub enum SceneEvent {
     PointerLeft,
     /// The user clicked somewhere on the scene.
     Press { x: f32, y: f32 },
-    /// Lets a drop fall from a point (the play button).
-    Drop { x: f32, y: f32 },
     /// The window was moved sideways by this much.
     Slosh { dx: f32 },
     /// A phase ran to its end.

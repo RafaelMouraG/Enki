@@ -1,9 +1,11 @@
-//! Stats: today, streaks, interactive last-7-days bars, 26-week heatmap,
-//! recent focus sessions, manual logging and CSV export.
+//! Stats: today, streaks, the last 7 days as tubes filling up, 26 weeks as
+//! bubbles on a pond, recent focus sessions, manual logging and CSV export.
+
+use std::time::Instant;
 
 use chrono::{DateTime, Datelike, Duration as Days, Local, NaiveDate, Weekday};
 use gpui::{
-    div, prelude::*, px, AnyElement, App, Context, ElementId, Entity, FontWeight, Hsla,
+    canvas, div, prelude::*, px, AnyElement, App, Context, Div, Entity, FontWeight, Hsla,
     SharedString, Window,
 };
 
@@ -14,11 +16,15 @@ use crate::{
     theme::{radius, tabular_font, with_alpha, Theme},
     ui::{
         components::{
-            button, card, icon, icon_sized, page_title, section_label, ButtonKind, StyledExt as _,
-            SurfaceExt as _,
+            button, card, count_up, icon, icon_sized, page_title, section_header, section_label,
+            ButtonKind, StyledExt as _, SurfaceExt as _,
         },
-        content_viewport, format_minutes, on_model, page_padding_x,
+        content_viewport,
+        drops::drop,
+        format_minutes, on_model, page_padding_x, pond,
         root::RootView,
+        vessel::{paint_water, Fluid, Shape, WaterInk},
+        week,
     },
 };
 
@@ -26,22 +32,9 @@ const PAGE_MAX_W: f32 = 820.;
 
 pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootView>) -> AnyElement {
     let model = view.model.clone();
-    let bars_hover = window.use_keyed_state(
-        ElementId::Name("stats-bars-hover".into()),
-        cx,
-        |_, _| None::<(NaiveDate, DayStat)>,
-    );
-    let heatmap_hover = window.use_keyed_state(
-        ElementId::Name("stats-heatmap-hover".into()),
-        cx,
-        |_, _| None::<(NaiveDate, DayStat)>,
-    );
-    let hovered_bar = *bars_hover.read(cx);
-    let hovered_heatmap = *heatmap_hover.read(cx);
-
     let theme = Theme::get(cx).clone();
     let theme = &theme;
-    let (stats, today_stat, today_date, goal, recent_sessions, sidebar_open) = {
+    let (stats, today_stat, today_date, goal, focus_minutes, recent_sessions, sidebar_open) = {
         let enki = model.read(cx);
         let stats = enki.stats.clone();
         let today_stat = stats.today();
@@ -55,6 +48,7 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
             today_stat,
             today_date,
             enki.settings.daily_goal.max(1),
+            enki.settings.focus_minutes,
             enki.recent_sessions.clone(),
             enki.settings.sidebar_open,
         )
@@ -156,101 +150,88 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
                 .child(export_csv_btn),
         );
 
-    let tile_value_size = if inner_w < 440. { 22. } else { 28. };
-    let tile = |glyph: Icon, label: &'static str, value: String, hint: String, color: Hsla| {
-        div()
-            .relative()
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .flex_1()
-            .min_w_0()
-            .p(px(16.))
-            .rounded(radius::LG)
-            .surface(format!("stats-tile-{label}"), radius::LG, theme)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .text_size(px(13.))
-                    .text_color(theme.text_muted)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_center()
-                            .size(px(24.))
-                            .rounded(radius::SM)
-                            .bg(with_alpha(color, 0.16))
-                            .child(icon_sized(glyph, px(14.), color)),
-                    )
-                    .child(div().min_w_0().ellipsis_child(label)),
-            )
-            .child(
-                div()
-                    .text_size(px(tile_value_size))
-                    .font(tabular_font())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.text)
-                    .whitespace_nowrap()
-                    .child(value),
-            )
-            .child(
-                div()
-                    .text_size(px(12.5))
-                    .text_color(theme.text_faint)
-                    .child(hint),
-            )
-    };
-
     let week = stats.last(7);
     let week_seconds: u64 = week.iter().map(|(_, s)| s.focus_seconds).sum();
-    let record_hint = match stats.completion_rate() {
-        Some(rate) => format!("{} pomodoros · {rate}% concluídos", stats.total_pomodoros),
-        None => format!("{} pomodoros no total", stats.total_pomodoros),
+    let figure_size = if inner_w < 440. { 25. } else { 30. };
+    let days_of = |count: f32| {
+        let count = count.round() as u32;
+        format!("{count} {}", if count == 1 { "dia" } else { "dias" })
     };
-    let t_today = tile(
-        Icon::Tomato,
-        "Hoje",
-        today_stat.pomodoros.to_string(),
-        format!("meta de {goal}"),
-        theme.accent,
-    );
-    let t_focus = tile(
-        Icon::Clock,
-        "Foco hoje",
-        format_minutes(today_stat.focus_seconds),
-        format!("{} nos últimos 7 dias", format_minutes(week_seconds)),
-        theme.rest,
-    );
-    let t_streak = tile(
-        Icon::Flame,
-        "Sequência",
-        format!(
-            "{} {}",
-            stats.streak,
-            if stats.streak == 1 { "dia" } else { "dias" }
-        ),
-        "dias seguidos com foco".into(),
-        gpui::rgb(0xf0954a).into(),
-    );
-    let t_record = tile(
-        Icon::Trophy,
-        "Recorde",
-        format!(
-            "{} {}",
-            stats.best_streak,
-            if stats.best_streak == 1 {
-                "dia"
-            } else {
-                "dias"
-            }
-        ),
-        record_hint,
-        gpui::rgb(0xf2c14e).into(),
-    );
+    let hint = |text: String| {
+        div()
+            .text_size(px(12.5))
+            .line_height(px(17.))
+            .text_color(theme.text_muted)
+            .child(text)
+            .into_any_element()
+    };
+
+    let t_today = tile("Hoje", Icon::Drop, theme.accent, theme)
+        .child(today_water(
+            today_stat.pomodoros as f32 / goal as f32,
+            theme,
+            window,
+            cx,
+        ))
+        .child(count_up(
+            "stats-today",
+            today_stat.pomodoros as f32,
+            figure_size,
+            theme,
+            move |n| format!("{:.0} de {goal}", n.round()),
+        ))
+        .child(hint(match goal.saturating_sub(today_stat.pomodoros) {
+            0 => "Meta do dia cumprida".to_string(),
+            1 => "Falta 1 pomodoro".to_string(),
+            left => format!("Faltam {left} pomodoros"),
+        }));
+    let t_focus = tile("Foco hoje", Icon::Clock, theme.rest, theme)
+        .child(count_up(
+            "stats-focus",
+            today_stat.focus_seconds as f32,
+            figure_size,
+            theme,
+            |seconds| format_minutes(seconds as u64),
+        ))
+        .child(hint(format!(
+            "{} em 7 dias",
+            format_minutes(week_seconds)
+        )));
+    let outline = with_alpha(theme.text, if theme.is_dark { 0.42 } else { 0.34 });
+    let t_streak = tile("Sequência", Icon::Flame, gpui::rgb(0xf0954a).into(), theme)
+        .child(count_up(
+            "stats-streak",
+            stats.streak as f32,
+            figure_size,
+            theme,
+            days_of,
+        ))
+        // The last seven days, today last.
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .h(px(17.))
+                .gap(px(3.))
+                .children(week.iter().map(|(_, day)| {
+                    let level = if day.pomodoros > 0 { 1. } else { 0. };
+                    drop(14., level, theme.accent, outline)
+                })),
+        );
+    let t_record = tile("Recorde", Icon::Trophy, gpui::rgb(0xf2c14e).into(), theme)
+        .child(count_up(
+            "stats-record",
+            stats.best_streak as f32,
+            figure_size,
+            theme,
+            days_of,
+        ))
+        .child(hint(match stats.best_streak.saturating_sub(stats.streak) {
+            _ if stats.best_streak == 0 => "Comece hoje".to_string(),
+            0 => "É a sequência atual".to_string(),
+            1 => "Falta 1 dia para igualar".to_string(),
+            left => format!("Faltam {left} dias para igualar"),
+        }));
     let tiles: AnyElement = if inner_w >= 640. {
         div()
             .flex()
@@ -272,41 +253,65 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
 
     let daily_avg = week_seconds / 7;
     let delta = week_delta_label(week_seconds, stats.prev_week_focus_seconds);
-    let week_header = div()
+    let week_header = section_header(
+        theme,
+        "Últimos 7 dias",
+        div()
+            .flex()
+            .gap(px(6.))
+            .child(format!("Média de {}/dia", format_minutes(daily_avg)))
+            .when_some(delta, |d, (label, positive)| {
+                d.child("·").child(
+                    div()
+                        .when(positive, |d| {
+                            d.text_color(theme.text).font_weight(FontWeight::MEDIUM)
+                        })
+                        .child(label),
+                )
+            }),
+    );
+
+    let goal_seconds = goal as u64 * focus_minutes as u64 * 60;
+    let bars = week::week(
+        week,
+        goal_seconds,
+        inner_w,
+        theme,
+        window,
+        cx,
+    );
+    let heatmap = pond::pond(
+        &stats.days,
+        inner_w - 40.,
+        theme,
+        window,
+        cx,
+    );
+    let active = stats.days.iter().filter(|(_, s)| s.focus_seconds > 0).count();
+    let half_year: u64 = stats.days.iter().map(|(_, s)| s.focus_seconds).sum();
+    let heatmap = div()
         .flex()
-        .flex_wrap()
-        .items_baseline()
-        .justify_between()
-        .gap(px(8.))
-        .child(section_label(theme, "Últimos 7 dias"))
+        .flex_col()
+        .gap(px(12.))
+        .px(px(20.))
+        .pt(px(16.))
+        .pb(px(12.))
+        .child(div().flex().justify_center().child(heatmap))
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
-                .gap(px(6.))
-                .text_size(px(12.5))
-                .text_color(theme.text_faint)
-                .child(format!("Média de {}/dia", format_minutes(daily_avg)))
-                .when_some(delta, |d, (label, positive)| {
-                    d.child("·").child(
-                        div()
-                            .text_color(if positive {
-                                theme.rest
-                            } else {
-                                theme.text_muted
-                            })
-                            .font_weight(if positive {
-                                FontWeight::MEDIUM
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .child(label),
-                    )
-                }),
+                .justify_between()
+                .gap(px(10.))
+                .text_size(px(12.))
+                .text_color(theme.text_muted)
+                .child(format!(
+                    "{active} dias com foco · {} no total",
+                    format_minutes(half_year)
+                ))
+                .child(pond::legend(theme)),
         );
-
-    let bars = bars_content(week, hovered_bar, bars_hover, theme);
-    let heatmap = heatmap_content(&stats.days, hovered_heatmap, heatmap_hover, inner_w >= 600., theme);
 
     let sessions_subtitle = match stats.completion_rate() {
         Some(rate) => format!(
@@ -315,19 +320,7 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
         ),
         None => "Histórico de foco".to_string(),
     };
-    let sessions_header = div()
-        .flex()
-        .flex_wrap()
-        .items_baseline()
-        .justify_between()
-        .gap(px(8.))
-        .child(section_label(theme, "Sessões recentes"))
-        .child(
-            div()
-                .text_size(px(12.5))
-                .text_color(theme.text_faint)
-                .child(sessions_subtitle),
-        );
+    let sessions_header = section_header(theme, "Sessões recentes", sessions_subtitle);
     let sessions = recent_sessions_card(&recent_sessions, today_date, &model, theme);
 
     div()
@@ -358,263 +351,84 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
         .into_any_element()
 }
 
-fn bars_content(
-    week: &[(NaiveDate, DayStat)],
-    hovered: Option<(NaiveDate, DayStat)>,
-    hover_state: Entity<Option<(NaiveDate, DayStat)>>,
-    theme: &Theme,
-) -> impl IntoElement {
-    let max = week
-        .iter()
-        .map(|(_, s)| s.focus_seconds)
-        .max()
-        .unwrap_or(0)
-        .max(25 * 60);
-
-    let columns = div()
-        .flex()
-        .items_end()
-        .justify_between()
-        .gap(px(8.))
-        .h(px(174.))
-        .px(px(12.))
-        .pt(px(14.))
-        .pb(px(10.))
-        .children(week.iter().enumerate().map(|(ix, &(date, stat))| {
-            let fraction = stat.focus_seconds as f32 / max as f32;
-            let is_today = ix + 1 == week.len();
-            let is_hovered = hovered.map(|(d, _)| d) == Some(date);
-            let hover_state = hover_state.clone();
-            div()
-                .id(SharedString::from(format!("stats-bar-{ix}")))
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_end()
-                .gap(px(6.))
-                .flex_1()
-                .h_full()
-                .py(px(6.))
-                .px(px(4.))
-                .rounded(radius::MD)
-                .cursor_pointer()
-                .when(is_hovered, |d| d.bg(theme.surface_hover))
-                .on_hover(move |entered, _, cx| {
-                    hover_state.update(cx, |slot, cx| {
-                        if *entered {
-                            *slot = Some((date, stat));
-                            cx.notify();
-                        } else if slot.map(|(d, _)| d) == Some(date) {
-                            *slot = None;
-                            cx.notify();
-                        }
-                    });
-                })
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .font(tabular_font())
-                        .text_color(if is_hovered {
-                            theme.text
-                        } else {
-                            theme.text_faint
-                        })
-                        .child(if stat.pomodoros > 0 {
-                            stat.pomodoros.to_string()
-                        } else {
-                            String::new()
-                        }),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .max_w(px(36.))
-                        .h(px((fraction * 100.).max(3.)))
-                        .rounded(radius::SM)
-                        .bg(if stat.focus_seconds == 0 {
-                            if is_hovered {
-                                theme.border_strong
-                            } else {
-                                theme.surface_active
-                            }
-                        } else if is_today || is_hovered {
-                            theme.accent
-                        } else {
-                            with_alpha(theme.accent, 0.55)
-                        }),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(if is_today || is_hovered {
-                            theme.text
-                        } else {
-                            theme.text_muted
-                        })
-                        .font_weight(if is_today || is_hovered {
-                            FontWeight::MEDIUM
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .child(weekday_short(date.weekday())),
-                )
-        }));
-
-    let footer = div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .px(px(16.))
-        .py(px(10.))
-        .border_t_1()
-        .border_color(theme.border)
-        .text_size(px(12.))
-        .child(match hovered {
-            Some((date, stat)) => div()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text)
-                .child(format_day_detail(date, stat)),
-            None => div()
-                .text_color(theme.text_faint)
-                .child("Passe o mouse em uma barra para ver os detalhes do dia"),
-        });
-
-    div().flex().flex_col().child(columns).child(footer)
-}
-
-/// GitHub-style grid: one column per week (Monday on top), oldest on the left.
-fn heatmap_content(
-    days: &[(NaiveDate, DayStat)],
-    hovered: Option<(NaiveDate, DayStat)>,
-    hover_state: Entity<Option<(NaiveDate, DayStat)>>,
-    center: bool,
-    theme: &Theme,
-) -> impl IntoElement {
-    const CELL: f32 = 16.;
-    const GAP: f32 = 4.;
-    // Pad the start so the first column begins on a Monday.
-    let lead = days
-        .first()
-        .map(|(d, _)| d.weekday().num_days_from_monday() as usize)
-        .unwrap_or(0);
-    let mut cells: Vec<Option<(NaiveDate, DayStat)>> = vec![None; lead];
-    cells.extend(days.iter().copied().map(Some));
-    let weeks: Vec<_> = cells.chunks(7).map(|w| w.to_vec()).collect();
-
-    let month_label = |week: &[Option<(NaiveDate, DayStat)>]| -> SharedString {
-        let first = week.iter().flatten().next();
-        match first {
-            Some((d, _)) if d.day() <= 7 => month_short(d.month()).into(),
-            _ => SharedString::default(),
-        }
-    };
-
-    let labels = div()
-        .flex()
-        .flex_col()
-        .gap(px(GAP))
-        .pt(px(CELL + GAP + 2.))
-        .pr(px(6.))
-        .text_size(px(10.5))
-        .text_color(theme.text_faint)
-        .children(
-            ["seg", "", "qua", "", "sex", "", ""]
-                .into_iter()
-                .map(|l| div().h(px(CELL)).flex().items_center().child(l)),
-        );
-
-    let grid = div().flex().gap(px(GAP)).children(weeks.iter().map(|week| {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(GAP))
-            .child(
-                div()
-                    .h(px(CELL))
-                    .text_size(px(10.5))
-                    .text_color(theme.text_faint)
-                    .whitespace_nowrap()
-                    .child(month_label(week)),
-            )
-            .children((0..7).map(|ix| {
-                let cell = week.get(ix).copied().flatten();
-                match cell {
-                    Some((date, stat)) => {
-                        let is_hovered = hovered.map(|(d, _)| d) == Some(date);
-                        let hover_state = hover_state.clone();
-                        div()
-                            .id(SharedString::from(format!("hm-{date}")))
-                            .size(px(CELL))
-                            .rounded(px(3.))
-                            .bg(level_color(theme, stat.pomodoros))
-                            .cursor_pointer()
-                            .when(is_hovered, |d| d.border_1().border_color(theme.text))
-                            .on_hover(move |entered, _, cx| {
-                                hover_state.update(cx, |slot, cx| {
-                                    if *entered {
-                                        *slot = Some((date, stat));
-                                        cx.notify();
-                                    } else if slot.map(|(d, _)| d) == Some(date) {
-                                        *slot = None;
-                                        cx.notify();
-                                    }
-                                });
-                            })
-                            .into_any_element()
-                    }
-                    None => div().size(px(CELL)).rounded(px(3.)).into_any_element(),
-                }
-            }))
-    }));
-
-    let legend = div()
-        .flex()
-        .items_center()
-        .gap(px(4.))
-        .text_size(px(11.5))
-        .text_color(theme.text_faint)
-        .child(div().pr(px(4.)).child("Menos"))
-        .children([0, 1, 3, 5, 8].into_iter().map(|n| {
-            div()
-                .size(px(CELL - 2.))
-                .rounded(px(3.))
-                .bg(level_color(theme, n))
-        }))
-        .child(div().pl(px(4.)).child("Mais"));
-
-    let footer = div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .justify_between()
-        .gap(px(10.))
-        .pt(px(12.))
-        .child(match hovered {
-            Some((date, stat)) => div()
-                .text_size(px(12.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text)
-                .child(format_day_detail(date, stat)),
-            None => div()
-                .text_size(px(12.))
-                .text_color(theme.text_faint)
-                .child("Passe o mouse em um dia para ver os detalhes"),
-        })
-        .child(legend);
-
+/// A headline number on glass; children go below its label.
+fn tile(label: &'static str, glyph: Icon, color: Hsla, theme: &Theme) -> Div {
     div()
+        .relative()
         .flex()
         .flex_col()
-        .p(px(16.))
+        .gap(px(6.))
+        .flex_1()
+        .min_w_0()
+        .px(px(16.))
+        .pt(px(13.))
+        .pb(px(14.))
+        .rounded(radius::LG)
+        .overflow_hidden()
+        .surface(format!("stats-tile-{label}"), radius::LG, theme)
         .child(
             div()
-                .id("heatmap-scroll")
+                .relative()
                 .flex()
-                .when(center, |d| d.justify_center())
-                .overflow_x_scroll()
-                .child(div().flex().flex_none().child(labels).child(grid)),
+                .items_center()
+                .justify_between()
+                .text_size(px(13.))
+                .text_color(theme.text_muted)
+                .child(label)
+                .child(icon_sized(glyph, px(15.), color)),
         )
-        .child(footer)
+}
+
+/// Fills the tile it's in with water, as far as the goal has been reached.
+fn today_water(level: f32, theme: &Theme, window: &mut Window, cx: &mut App) -> AnyElement {
+    let state = window.use_keyed_state("stats-today-water", cx, |_, _| {
+        (Fluid::empty(0.1), Instant::now())
+    });
+    let (moving, fluid) = state.update(cx, |(fluid, last), _| {
+        let now = Instant::now();
+        let dt = now.saturating_duration_since(*last).as_secs_f32();
+        *last = now;
+        if theme.reduce_motion {
+            fluid.fill(level.min(1.));
+            return (false, fluid.clone());
+        }
+        fluid.pour(level.min(1.));
+        (fluid.step(dt.min(1. / 24.)), fluid.clone())
+    });
+    if moving {
+        window.request_animation_frame();
+    }
+    let ink = WaterInk::new(theme).faded(if theme.is_dark { 0.55 } else { 0.5 });
+    let corner = f32::from(radius::LG);
+    let calm = theme.reduce_motion;
+    div()
+        .id("stats-today-water")
+        .absolute()
+        .inset_0()
+        .on_hover(move |entered, _, cx| {
+            if *entered && !calm {
+                state.update(cx, |(fluid, _), cx| {
+                    fluid.poke(48.);
+                    cx.notify();
+                });
+            }
+        })
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let shape = Shape {
+                        bounds,
+                        top: corner,
+                        bottom: corner,
+                    };
+                    paint_water(shape, &fluid, ink, window);
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
+        .into_any_element()
 }
 
 fn recent_sessions_card(
@@ -646,6 +460,7 @@ fn recent_sessions_card(
 
     let hover_bg = theme.surface_hover;
     let danger = theme.danger;
+    let outline = with_alpha(theme.text, if theme.is_dark { 0.42 } else { 0.34 });
 
     card("stats-recent-sessions", theme)
         .children(sessions.iter().enumerate().map(|(ix, session)| {
@@ -689,29 +504,13 @@ fn recent_sessions_card(
                 .px(px(16.))
                 .py(px(10.))
                 .when(!first, |d| d.border_t_1().border_color(theme.border))
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .size(px(28.))
-                        .rounded(radius::SM)
-                        .bg(if session.completed {
-                            with_alpha(theme.accent, 0.14)
-                        } else {
-                            theme.surface_active
-                        })
-                        .child(icon_sized(
-                            Icon::Tomato,
-                            px(14.),
-                            if session.completed {
-                                theme.accent
-                            } else {
-                                theme.text_faint
-                            },
-                        )),
-                )
+                // Full for a finished pomodoro, half full for a partial one.
+                .child(drop(
+                    20.,
+                    if session.completed { 1. } else { 0.5 },
+                    theme.accent,
+                    outline,
+                ))
                 .child(
                     div()
                         .flex()
@@ -783,18 +582,22 @@ fn session_label(session: &SessionItem) -> String {
     }
 }
 
-fn format_day_detail(date: NaiveDate, stat: DayStat) -> String {
-    let pomos = if stat.pomodoros == 1 {
-        "1 pomodoro".to_string()
-    } else {
-        format!("{} pomodoros", stat.pomodoros)
-    };
-    format!(
-        "{} {} · {pomos} · {}",
+/// The value and the detail of a day's readout.
+pub(super) fn day_detail(date: NaiveDate, stat: DayStat) -> (String, String) {
+    let when = format!(
+        "{}, {} {}",
+        weekday_short(date.weekday()),
         date.day(),
-        month_short(date.month()),
-        format_minutes(stat.focus_seconds),
-    )
+        month_short(date.month())
+    );
+    if stat.focus_seconds == 0 {
+        return ("Sem foco".to_string(), when);
+    }
+    let pomos = match stat.pomodoros {
+        1 => "1 pomodoro".to_string(),
+        n => format!("{n} pomodoros"),
+    };
+    (format_session_duration(stat.focus_seconds), format!("{when} · {pomos}"))
 }
 
 fn format_session_time(ts: i64, today: NaiveDate) -> String {
@@ -834,7 +637,7 @@ fn week_delta_label(current: u64, previous: u64) -> Option<(String, bool)> {
     }
 }
 
-fn weekday_short(day: Weekday) -> &'static str {
+pub(super) fn weekday_short(day: Weekday) -> &'static str {
     match day {
         Weekday::Mon => "seg",
         Weekday::Tue => "ter",
@@ -846,17 +649,7 @@ fn weekday_short(day: Weekday) -> &'static str {
     }
 }
 
-fn level_color(theme: &Theme, pomodoros: u32) -> Hsla {
-    match pomodoros {
-        0 => theme.surface_active,
-        1..=2 => with_alpha(theme.accent, 0.3),
-        3..=4 => with_alpha(theme.accent, 0.55),
-        5..=7 => with_alpha(theme.accent, 0.8),
-        _ => theme.accent,
-    }
-}
-
-fn month_short(month: u32) -> &'static str {
+pub(super) fn month_short(month: u32) -> &'static str {
     [
         "jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez",
     ][(month as usize).saturating_sub(1).min(11)]
@@ -870,23 +663,17 @@ mod tests {
     #[test]
     fn day_detail_formatting() {
         let date = NaiveDate::from_ymd_opt(2026, 10, 14).unwrap();
-        let detail = format_day_detail(
-            date,
-            DayStat {
-                focus_seconds: 100 * 60,
-                pomodoros: 4,
-            },
-        );
-        assert_eq!(detail, "14 out · 4 pomodoros · 1 h 40 min");
-
-        let single = format_day_detail(
-            date,
-            DayStat {
-                focus_seconds: 25 * 60,
-                pomodoros: 1,
-            },
-        );
-        assert_eq!(single, "14 out · 1 pomodoro · 25 min");
+        let detail = |focus_seconds, pomodoros| {
+            let stat = DayStat {
+                focus_seconds,
+                pomodoros,
+            };
+            let (value, detail) = day_detail(date, stat);
+            format!("{value} | {detail}")
+        };
+        assert_eq!(detail(100 * 60, 4), "1 h 40 min | qua, 14 out · 4 pomodoros");
+        assert_eq!(detail(25 * 60, 1), "25 min | qua, 14 out · 1 pomodoro");
+        assert_eq!(detail(0, 0), "Sem foco | qua, 14 out");
     }
 
     #[test]

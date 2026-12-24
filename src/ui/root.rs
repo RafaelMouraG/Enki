@@ -20,7 +20,8 @@ use crate::{
     actions,
     assets::Icon,
     motion::Spring,
-    native, scene,
+    native,
+    scene::{self, Look, Wall},
     state::{Enki, Page},
     theme::{radius, sidebar_width, with_alpha, Theme, UI_FONT},
     timer::Phase,
@@ -43,6 +44,8 @@ pub const TRAFFIC_LIGHTS_WIDTH: f32 = 84.;
 const WINDOW_RADIUS: Pixels = px(12.);
 /// Transparent outer margin for the drop shadow and resize grips on Linux CSD.
 const WINDOW_SHADOW_INSET: Pixels = px(12.);
+/// How much an album cover fades into the wall behind the Wrapped page.
+const COVER_DIM: f32 = 0.42;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct WindowCorners {
@@ -770,7 +773,16 @@ impl RootView {
             let enki = self.model.read(cx);
             let mut input = water::describe(enki, Theme::get(cx), size, window);
             input.calm = if enki.page == Page::Timer { 0. } else { 1. };
-            (input, enki.scene_wall(), enki.finished_phases)
+            let wall = match &enki.cover {
+                // The tank takes on the cover of the most played track.
+                Some(cover) if enki.page == Page::Wrapped => {
+                    let theme = Theme::get(cx).around(cover.tint);
+                    input.look = Look::new(theme.accent, theme.is_dark, theme.scrim, COVER_DIM);
+                    Wall::File(cover.path.clone())
+                }
+                _ => enki.scene_wall(),
+            };
+            (input, wall, enki.finished_phases)
         };
         fn access(view: &mut RootView) -> &mut Water {
             &mut view.water

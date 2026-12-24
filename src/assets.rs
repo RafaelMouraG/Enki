@@ -70,7 +70,6 @@ icons! {
     Sun => "sun",
     Target => "target",
     Timer => "timer",
-    Tomato => "tomato",
     Trash => "trash",
     Trophy => "trophy",
     WinClose => "win-close",

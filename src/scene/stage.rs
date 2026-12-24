@@ -228,7 +228,7 @@ impl Hanging {
         match wall {
             Wall::Plain => renderer.set_backdrop(Backdrop::Plain),
             Wall::SeeThrough => renderer.set_backdrop(Backdrop::SeeThrough),
-            Wall::File(path) => match image::open(&path) {
+            Wall::File(path) => match crate::wallpaper::open_image(&path) {
                 Ok(picture) => {
                     let mut pixels = picture.into_rgba8();
                     for px in pixels.as_chunks_mut::<4>().0 {

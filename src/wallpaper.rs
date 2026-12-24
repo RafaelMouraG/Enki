@@ -699,6 +699,13 @@ fn read_cached_dimensions(path: &Path) -> Option<(u32, u32)> {
     (w > 0 && h > 0).then_some((w, h))
 }
 
+/// Opens an image whatever its extension says it is.
+pub fn open_image(path: &Path) -> image::ImageResult<DynamicImage> {
+    image::ImageReader::open(path)?
+        .with_guessed_format()?
+        .decode()
+}
+
 /// The most prominent hue of the image. Pixels are bucketed by hue and
 /// weighted towards saturated, mid-brightness ones; the heaviest bucket wins.
 /// Averaging across hues instead would turn red + green + blue into mud.

@@ -3,21 +3,22 @@
 use std::path::PathBuf;
 
 use gpui::{
-    div, img, linear_color_stop, linear_gradient, prelude::*, px, AnyElement, Context, FontWeight,
-    Hsla, ImageSource, ObjectFit, Window,
+    div, img, linear_color_stop, linear_gradient, prelude::*, px, AnyElement, App, Context, Div,
+    FontWeight, Hsla, ImageSource, ObjectFit, Window,
 };
 
 use crate::{
     assets::Icon,
     store::{MusicWrapped, TopArtist, TopTrack, WrappedPeriod},
-    theme::{radius, tabular_font, with_alpha, Theme},
+    theme::{display_font, radius, tabular_font, with_alpha, Theme},
     ui::{
         components::{
-            button, card, icon_sized, page_title, section_label, segmented, ButtonKind,
+            button, card, count_up, icon_sized, page_title, section_label, segmented, ButtonKind,
             SegmentOption, StyledExt as _,
         },
-        format_minutes, on_model, page_padding_x, content_viewport,
+        content_viewport, format_minutes, on_model, page_padding_x,
         root::RootView,
+        vinyl,
     },
 };
 
@@ -25,7 +26,11 @@ const PAGE_MAX_W: f32 = 820.;
 
 pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootView>) -> AnyElement {
     let model = view.model.clone();
-    let theme = Theme::get(cx).clone();
+    let mut theme = Theme::get(cx).clone();
+    if let Some(cover) = model.read(cx).cover.as_ref().filter(|_| theme.scene) {
+        // In the colors of the cover, like the water behind the page.
+        theme = theme.around(cover.tint);
+    }
     let (wrapped, period, focus_only, tracking_enabled, sidebar_open) = {
         let enki = model.read(cx);
         (
@@ -155,7 +160,7 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
             )
             .into_any_element()]
     } else {
-        let hero = wrapped_hero(&wrapped, period, focus_only, inner_w, &theme);
+        let hero = wrapped_hero(&wrapped, period, focus_only, inner_w, &theme, window, cx);
 
         let two_cols = inner_w >= 620.;
         let tracks_card = div()
@@ -230,12 +235,16 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
         .into_any_element()
 }
 
+/// The poster on top: the record, whose it is, and the period in numbers.
+#[allow(clippy::too_many_arguments)]
 fn wrapped_hero(
     wrapped: &MusicWrapped,
     period: WrappedPeriod,
     focus_only: bool,
     inner_w: f32,
     theme: &Theme,
+    window: &mut Window,
+    cx: &mut App,
 ) -> AnyElement {
     let top_track = wrapped.top_tracks.first();
     let top_artist = wrapped.top_artists.first();
@@ -247,49 +256,73 @@ fn wrapped_hero(
         .map(|a| a.artist.clone())
         .or_else(|| top_track.map(|t| t.title.clone()))
         .unwrap_or_else(|| "Sua trilha sonora".to_string());
-
-    let subline = match (top_artist, top_track) {
-        (Some(artist), Some(track)) => format!(
-            "Artista #1 ({}) · Música #1: {}",
-            format_listen_time(artist.seconds),
-            track.title
-        ),
-        (None, Some(track)) => format!(
-            "Música #1 · {} ({})",
-            track.title,
-            format_listen_time(track.seconds)
-        ),
-        _ => String::new(),
+    let about: Vec<String> = [
+        top_artist.map(|a| format!("Artista nº 1, com {}", format_listen_time(a.seconds))),
+        top_track.map(|t| format!("Música nº 1: {}", t.title)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let badge = if focus_only {
+        format!("Trilha do seu foco · {}", period.title().to_lowercase())
+    } else {
+        format!("Sua trilha · {}", period.title().to_lowercase())
     };
 
-    let compact = inner_w < 460.;
-    let stat_chip = |label: &'static str, value: String| {
+    let compact = inner_w < 560.;
+    let sleeve = if compact { 92. } else { 156. };
+    let pad = if compact { 16. } else { 24. };
+    let room = inner_w - 2. * pad - vinyl::width(sleeve) - 16.;
+    // Big names get big letters, long ones still fit.
+    let letters = headline.chars().count().max(1) as f32;
+    let headline_size = (room / (letters * 0.60)).clamp(21., if compact { 30. } else { 46. });
+
+    let poster = div()
+        .flex()
+        .items_center()
+        .gap(px(16.))
+        .child(vinyl::record(hero_art, sleeve, theme, window, cx))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.accent_text)
+                        .ellipsis_child(badge),
+                )
+                .child(
+                    div()
+                        .pb(px(4.))
+                        .text_size(px(headline_size))
+                        .line_height(px(headline_size * 1.2))
+                        .font(display_font())
+                        .text_color(theme.text)
+                        .ellipsis_child(headline),
+                )
+                .children(about.into_iter().map(|line| {
+                    div()
+                        .text_size(px(13.5))
+                        .text_color(theme.text_muted)
+                        .ellipsis_child(line)
+                })),
+        );
+
+    let size = if compact { 22. } else { 27. };
+    let count = |n: f32| format!("{:.0}", n.round());
+    let number = |id: &'static str, value: f32, format: fn(f32) -> String, label: &'static str| {
         div()
             .flex()
             .flex_col()
-            .gap(px(2.))
             .flex_1()
             .min_w_0()
-            .px(px(12.))
-            .py(px(10.))
-            .rounded(radius::MD)
-            .bg(with_alpha(
-                if theme.is_dark {
-                    gpui::white()
-                } else {
-                    gpui::black()
-                },
-                if theme.is_dark { 0.06 } else { 0.04 },
-            ))
-            .child(
-                div()
-                    .text_size(px(if compact { 18. } else { 20. }))
-                    .font(tabular_font())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.text)
-                    .whitespace_nowrap()
-                    .child(value),
-            )
+            .gap(px(1.))
+            .child(count_up(id, value, size, theme, format))
             .child(
                 div()
                     .text_size(px(12.))
@@ -297,35 +330,38 @@ fn wrapped_hero(
                     .ellipsis_child(label),
             )
     };
-
-    let badge = if focus_only {
-        format!("WRAPPED DE FOCO · {}", period.title().to_uppercase())
-    } else {
-        format!("WRAPPED GERAL · {}", period.title().to_uppercase())
-    };
-
-    let c_time = stat_chip("Tempo ouvindo", format_listen_time(wrapped.total_seconds));
-    let c_plays = stat_chip("Reproduções", wrapped.total_plays.to_string());
-    let c_artists = stat_chip("Artistas", wrapped.distinct_artists.to_string());
-    let c_tracks = stat_chip("Músicas", wrapped.distinct_tracks.to_string());
-
-    let stats_grid: AnyElement = if inner_w >= 560. {
+    let numbers = [
+        number(
+            "wrapped-time",
+            wrapped.total_seconds as f32,
+            |seconds| format_listen_time(seconds as u64),
+            "ouvindo",
+        ),
+        number("wrapped-plays", wrapped.total_plays as f32, count, "reproduções"),
+        number("wrapped-artists", wrapped.distinct_artists as f32, count, "artistas"),
+        number("wrapped-tracks", wrapped.distinct_tracks as f32, count, "músicas"),
+    ];
+    // Side by side with hairlines in between, or two by two.
+    let row = |numbers: Vec<Div>| {
         div()
             .flex()
-            .gap(px(10.))
-            .child(c_time)
-            .child(c_plays)
-            .child(c_artists)
-            .child(c_tracks)
-            .into_any_element()
-    } else {
+            .children(numbers.into_iter().enumerate().map(|(ix, number)| {
+                number.when(ix > 0, |d| {
+                    d.border_l_1().border_color(theme.border_strong).pl(px(16.))
+                })
+            }))
+    };
+    let numbers = if compact {
+        let mut left = Vec::from(numbers);
+        let right = left.split_off(2);
         div()
             .flex()
             .flex_col()
-            .gap(px(10.))
-            .child(div().flex().gap(px(10.)).child(c_time).child(c_plays))
-            .child(div().flex().gap(px(10.)).child(c_artists).child(c_tracks))
-            .into_any_element()
+            .gap(px(12.))
+            .child(row(left))
+            .child(row(right))
+    } else {
+        row(numbers.into())
     };
 
     card("wrapped-hero", theme)
@@ -334,54 +370,16 @@ fn wrapped_hero(
                 .relative()
                 .flex()
                 .flex_col()
-                .gap(px(if compact { 14. } else { 18. }))
-                .p(px(if compact { 16. } else { 20. }))
+                .gap(px(if compact { 16. } else { 22. }))
+                .p(px(pad))
+                .rounded(radius::LG)
                 .bg(linear_gradient(
-                    135.,
-                    linear_color_stop(with_alpha(theme.accent, 0.22), 0.),
-                    linear_color_stop(with_alpha(theme.rest, 0.14), 1.),
+                    125.,
+                    linear_color_stop(with_alpha(theme.accent, 0.26), 0.),
+                    linear_color_stop(with_alpha(theme.accent, 0.), 0.85),
                 ))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(if compact { 12. } else { 16. }))
-                        .child(album_thumb(
-                            hero_art,
-                            if compact { 56. } else { 76. },
-                            radius::LG,
-                            theme,
-                        ))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(4.))
-                                .flex_1()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.accent_text)
-                                        .ellipsis_child(badge),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(if compact { 21. } else { 26. }))
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(theme.text)
-                                        .ellipsis_child(headline),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(13.5))
-                                        .text_color(theme.text_muted)
-                                        .ellipsis_child(subline),
-                                ),
-                        ),
-                )
-                .child(stats_grid),
+                .child(poster)
+                .child(numbers),
         )
         .into_any_element()
 }
@@ -496,7 +494,7 @@ fn top_artists_card(artists: &[TopArtist], theme: &Theme) -> AnyElement {
                         .flex()
                         .items_center()
                         .gap(px(10.))
-                        .child(rank_badge(ix + 1, theme.rest, theme))
+                        .child(rank_badge(ix + 1, theme.accent, theme))
                         .child(artist_avatar(
                             &artist.artist,
                             artist.art_path.as_deref(),
@@ -544,7 +542,7 @@ fn top_artists_card(artists: &[TopArtist], theme: &Theme) -> AnyElement {
                                 ),
                         ),
                 )
-                .child(progress_bar(ratio, theme.rest, theme))
+                .child(progress_bar(ratio, theme.accent, theme))
         }))
         .into_any_element()
 }
@@ -553,18 +551,12 @@ fn rank_badge(rank: usize, color: Hsla, theme: &Theme) -> AnyElement {
     div()
         .flex()
         .flex_none()
-        .items_center()
         .justify_center()
         .w(px(20.))
-        .text_size(px(12.5))
-        .font(tabular_font())
-        .font_weight(if rank == 1 {
-            FontWeight::BOLD
-        } else {
-            FontWeight::MEDIUM
-        })
+        .text_size(px(if rank == 1 { 19. } else { 15. }))
+        .font(display_font())
         .text_color(if rank == 1 { color } else { theme.text_faint })
-        .child(format!("#{rank}"))
+        .child(rank.to_string())
         .into_any_element()
 }
 
@@ -614,10 +606,10 @@ fn artist_avatar(name: &str, art_path: Option<&str>, theme: &Theme) -> AnyElemen
         .justify_center()
         .size(px(36.))
         .rounded_full()
-        .bg(with_alpha(theme.rest, 0.16))
+        .bg(with_alpha(theme.accent, 0.16))
         .text_size(px(14.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme.rest)
+        .text_color(theme.accent_text)
         .child(initial)
         .into_any_element()
 }

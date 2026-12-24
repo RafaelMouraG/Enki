@@ -2,6 +2,7 @@
 //! settings and the background services (media, tray, wallpaper).
 
 use std::{
+    path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -186,6 +187,13 @@ impl ListenTracker {
     }
 }
 
+/// An album cover and its main color.
+#[derive(Clone, Debug)]
+pub struct Cover {
+    pub path: PathBuf,
+    pub tint: Rgba,
+}
+
 pub struct Enki {
     pub settings: Settings,
     pub timer: Timer,
@@ -196,6 +204,9 @@ pub struct Enki {
     pub wrapped_period: WrappedPeriod,
     pub wrapped_focus_only: bool,
     pub wrapped: MusicWrapped,
+    /// Cover of the most played track in `wrapped`.
+    pub cover: Option<Cover>,
+    cover_job: Option<Task<()>>,
     /// The local day `stats` was computed for, to refresh "today" after midnight.
     stats_day: NaiveDate,
     pub current_task: Option<String>,
@@ -264,6 +275,8 @@ impl Enki {
             wrapped_period: WrappedPeriod::Month,
             wrapped_focus_only: true,
             wrapped: MusicWrapped::default(),
+            cover: None,
+            cover_job: None,
             stats_day: Local::now().date_naive(),
             current_task: None,
             intention: String::new(),
@@ -767,6 +780,39 @@ impl Enki {
         }
     }
 
+    /// Looks for the cover of the current ranking and its main color, for the
+    /// Wrapped page to take on.
+    fn sync_cover(&mut self, cx: &mut Context<Self>) {
+        let wrapped = &self.wrapped;
+        let track = wrapped.top_tracks.first();
+        let artist = wrapped.top_artists.first();
+        let art = track
+            .and_then(|track| track.art_path.as_ref())
+            .or_else(|| artist.and_then(|artist| artist.art_path.as_ref()))
+            .map(PathBuf::from);
+        self.cover_job = None;
+        if self.cover.as_ref().map(|cover| &cover.path) == art.as_ref() {
+            return;
+        }
+        let Some(path) = art else {
+            self.cover = None;
+            return;
+        };
+        let read = cx.background_executor().spawn(async move {
+            let picture = wallpaper::open_image(&path).ok()?;
+            let tint = wallpaper::dominant_color(&picture);
+            Some(Cover { path, tint })
+        });
+        self.cover_job = Some(cx.spawn(async move |this, cx| {
+            let cover = read.await;
+            this.update(cx, |this, cx| {
+                this.cover = cover;
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
     fn save_listen(&mut self, listen: ListenRecord) {
         if let Some(store) = &self.store {
             if let Err(err) = store.record_listen(&listen) {
@@ -787,6 +833,7 @@ impl Enki {
         if self.wrapped_period != period {
             self.wrapped_period = period;
             self.reload_wrapped();
+            self.sync_cover(cx);
             cx.notify();
         }
     }
@@ -795,6 +842,7 @@ impl Enki {
         if self.wrapped_focus_only != focus_only {
             self.wrapped_focus_only = focus_only;
             self.reload_wrapped();
+            self.sync_cover(cx);
             cx.notify();
         }
     }
@@ -807,6 +855,7 @@ impl Enki {
             }
         }
         self.reload_wrapped();
+        self.sync_cover(cx);
         cx.notify();
     }
 
@@ -956,6 +1005,7 @@ impl Enki {
             self.page = page;
             if page == Page::Wrapped {
                 self.reload_wrapped();
+                self.sync_cover(cx);
             }
             cx.notify();
         }
@@ -1026,7 +1076,10 @@ impl Enki {
             } else {
                 Some(format_clock(t.remaining(Instant::now())))
             };
-            tray.update(label, t.is_running(), t.phase());
+            // Like in the window: focus drains it, a break fills it up again.
+            let progress = t.progress(Instant::now());
+            let level = if t.phase().is_break() { progress } else { 1. - progress };
+            tray.update(label, t.is_running(), t.phase(), level);
         }
     }
 }

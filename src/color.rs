@@ -20,7 +20,13 @@ pub fn srgb_to_linear(c: f32) -> f32 {
     }
 }
 
-pub fn linear_to_srgb(c: f32) -> f32 {
+/// A scene color for GPUI.
+pub fn from_linear(color: [f32; 3]) -> Hsla {
+    let [r, g, b] = color.map(linear_to_srgb);
+    Rgba { r, g, b, a: 1.0 }.into()
+}
+
+fn linear_to_srgb(c: f32) -> f32 {
     if c <= 0.003_130_8 {
         c * 12.92
     } else {
@@ -79,21 +85,8 @@ impl Oklch {
         rgb.map(|v| v.clamp(0.0, 1.0))
     }
 
-    pub fn rgba(self) -> Rgba {
-        let [r, g, b] = self.linear().map(linear_to_srgb);
-        Rgba { r, g, b, a: 1.0 }
-    }
-
     pub fn hsla(self) -> Hsla {
-        self.rgba().into()
-    }
-
-    pub fn with_l(self, l: f32) -> Self {
-        Self { l, ..self }
-    }
-
-    pub fn with_c(self, c: f32) -> Self {
-        Self { c, ..self }
+        from_linear(self.linear())
     }
 
     pub fn turn(self, degrees: f32) -> Self {
@@ -130,7 +123,7 @@ mod tests {
     fn round_trips_through_oklch() {
         for hex in [0x5b9cf0, 0xf2c14e, 0x6fd38a, 0x14181d, 0xffffff, 0x000000] {
             let from: Rgba = rgb(hex);
-            let back = Oklch::from(from).rgba();
+            let back = Oklch::from(from).hsla().to_rgb();
             for (a, b) in [(from.r, back.r), (from.g, back.g), (from.b, back.b)] {
                 assert!((a - b).abs() < 0.004, "{hex:06x}: {from:?} vs {back:?}");
             }
@@ -148,7 +141,7 @@ mod tests {
     #[test]
     fn out_of_gamut_colors_keep_lightness_and_hue() {
         let vivid = Oklch::new(0.7, 0.37, 150.0);
-        let shown = Oklch::from(vivid.rgba());
+        let shown = Oklch::from(vivid.hsla());
         assert!((shown.l - 0.7).abs() < 0.01, "{shown:?}");
         assert!((shown.h - 150.0).abs() < 1.5, "{shown:?}");
         assert!(shown.c < vivid.c);

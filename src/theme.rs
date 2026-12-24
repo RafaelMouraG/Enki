@@ -240,6 +240,22 @@ impl Theme {
         }
     }
 
+    /// The same theme around a color taken from an image.
+    pub fn around(&self, tint: Rgba) -> Self {
+        let accent: Hsla = accent_from_wallpaper(tint, self.is_dark).into();
+        Self {
+            accent,
+            accent_soft: with_alpha(accent, self.accent_soft.a),
+            accent_text: if self.is_dark {
+                lighten(accent, 0.08)
+            } else {
+                darken_for_light(accent)
+            },
+            on_accent: on_color(accent),
+            ..self.clone()
+        }
+    }
+
     /// Liquid style: floating glass sidebar and glass controls.
     pub fn liquid(&self) -> bool {
         self.native_glass || self.drawn_glass

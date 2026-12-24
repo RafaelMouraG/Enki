@@ -19,22 +19,27 @@ use crate::{
             button, card, count_up, icon, icon_sized, page_title, section_header, section_label,
             ButtonKind, StyledExt as _, SurfaceExt as _,
         },
-        content_viewport,
         drops::drop,
-        format_minutes, on_model, page_padding_x, pond,
+        format_minutes, on_model, pond,
         root::RootView,
+        scrolling,
         vessel::{paint_water, Fluid, Shape, WaterInk},
-        week,
+        week, Room,
     },
 };
 
-const PAGE_MAX_W: f32 = 820.;
+pub const WIDTH: f32 = 756.;
 
-pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootView>) -> AnyElement {
+pub fn render(
+    view: &mut RootView,
+    room: &Room,
+    window: &mut Window,
+    cx: &mut Context<RootView>,
+) -> AnyElement {
     let model = view.model.clone();
     let theme = Theme::get(cx).clone();
     let theme = &theme;
-    let (stats, today_stat, today_date, goal, focus_minutes, recent_sessions, sidebar_open) = {
+    let (stats, today_stat, today_date, goal, focus_minutes, recent_sessions) = {
         let enki = model.read(cx);
         let stats = enki.stats.clone();
         let today_stat = stats.today();
@@ -50,12 +55,9 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
             enki.settings.daily_goal.max(1),
             enki.settings.focus_minutes,
             enki.recent_sessions.clone(),
-            enki.settings.sidebar_open,
         )
     };
-    let (avail_w, _) = content_viewport(window, sidebar_open);
-    let pad_x = page_padding_x(avail_w);
-    let inner_w = avail_w.min(PAGE_MAX_W) - 2. * pad_x;
+    let inner_w = room.inner;
 
     let export_csv = {
         let model = model.clone();
@@ -234,8 +236,8 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
         .child(hint(match stats.best_streak.saturating_sub(stats.streak) {
             _ if stats.best_streak == 0 => "Comece hoje".to_string(),
             0 => "É a sequência atual".to_string(),
-            1 => "Falta 1 dia para igualar".to_string(),
-            left => format!("Faltam {left} dias para igualar"),
+            1 => "Falta 1 dia".to_string(),
+            left => format!("Faltam {left} dias"),
         }));
     let tiles: AnyElement = if inner_w >= 640. {
         div()
@@ -328,33 +330,17 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
     let sessions_header = section_header(theme, "Sessões recentes", sessions_subtitle);
     let sessions = recent_sessions_card(&recent_sessions, today_date, &model, theme);
 
-    div()
-        .id("stats-page")
-        .size_full()
-        .px(view.margin())
-        .overflow_y_scroll()
-        .track_scroll(&view.scroll)
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(16.))
-                .w_full()
-                .max_w(px(PAGE_MAX_W))
-                .mx_auto()
-                .px(px(pad_x))
-                .pt(px(24.))
-                .pb(px(48.))
-                .child(header)
-                .child(tiles)
-                .child(week_header)
-                .child(card("stats-bars", theme).child(bars))
-                .child(section_label(theme, "Últimos 6 meses"))
-                .child(card("stats-heatmap", theme).child(heatmap))
-                .child(sessions_header)
-                .child(sessions),
-        )
-        .into_any_element()
+    let contents = div()
+        .gap(px(16.))
+        .child(header)
+        .child(tiles)
+        .child(week_header)
+        .child(card("stats-bars", theme).child(bars))
+        .child(section_label(theme, "Últimos 6 meses"))
+        .child(card("stats-heatmap", theme).child(heatmap))
+        .child(sessions_header)
+        .child(sessions);
+    scrolling("stats-page", room, &view.scroll, contents)
 }
 
 /// A headline number on glass; children go below its label.

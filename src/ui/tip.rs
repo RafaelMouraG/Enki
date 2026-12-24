@@ -1,10 +1,10 @@
 //! The readout of a chart: it glides from mark to mark instead of blinking.
 
-use gpui::{deferred, div, prelude::*, px, AnyElement, Div, FontWeight, SharedString};
+use gpui::{deferred, div, prelude::*, px, AnyElement, FontWeight, SharedString};
 
 use crate::{
     motion::Spring,
-    theme::{radius, tabular_font, Theme},
+    theme::{radius, Theme},
 };
 
 /// Room for the widest text; the pill itself is centered in it.
@@ -37,24 +37,13 @@ impl Tip {
     /// Points at `(x, y)`, relative to the chart.
     pub fn show(
         &mut self,
-        at: (f32, f32),
-        value: impl Into<SharedString>,
-        detail: impl Into<SharedString>,
-    ) {
-        self.show_from((0., 5.), at, value, detail);
-    }
-
-    /// Comes in from this far away when it wasn't showing.
-    pub fn show_from(
-        &mut self,
-        (dx, dy): (f32, f32),
         (x, y): (f32, f32),
         value: impl Into<SharedString>,
         detail: impl Into<SharedString>,
     ) {
         if self.alpha.value < 0.05 {
-            self.x.jump(x + dx);
-            self.y.jump(y + dy);
+            self.x.jump(x);
+            self.y.jump(y + 5.);
         }
         self.x.target = x;
         self.y.target = y;
@@ -84,8 +73,17 @@ impl Tip {
         moving
     }
 
-    fn pill(&self, theme: &Theme) -> Div {
-        div()
+    /// Goes inside a `relative` chart that is `width` wide.
+    pub fn render(&self, width: f32, theme: &Theme) -> Option<AnyElement> {
+        let alpha = self.alpha.value.clamp(0., 1.);
+        if alpha < 0.02 {
+            return None;
+        }
+        let x = self
+            .x
+            .value
+            .clamp(HALF.min(width / 2.), (width - HALF).max(width / 2.));
+        let pill = div()
             .flex()
             .items_baseline()
             .gap(px(8.))
@@ -104,28 +102,12 @@ impl Tip {
                     .text_color(theme.text)
                     .child(self.value.clone()),
             )
-            .when(!self.detail.is_empty(), |d| {
-                d.child(
-                    div()
-                        .text_size(px(12.))
-                        .font(tabular_font())
-                        .text_color(theme.text_muted)
-                        .child(self.detail.clone()),
-                )
-            })
-    }
-
-    /// Above the point it's about. Goes inside a `relative` chart that is `width`
-    /// wide.
-    pub fn render(&self, width: f32, theme: &Theme) -> Option<AnyElement> {
-        let alpha = self.alpha.value.clamp(0., 1.);
-        if alpha < 0.02 {
-            return None;
-        }
-        let x = self
-            .x
-            .value
-            .clamp(HALF.min(width / 2.), (width - HALF).max(width / 2.));
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(theme.text_muted)
+                    .child(self.detail.clone()),
+            );
         // Hung from its bottom edge, over anything that would clip it.
         let slot = div()
             .absolute()
@@ -137,22 +119,7 @@ impl Tip {
             .items_end()
             .justify_center()
             .opacity(alpha)
-            .child(self.pill(theme));
+            .child(pill);
         Some(deferred(slot).into_any_element())
-    }
-
-    /// To the right of the point it's about.
-    pub fn render_beside(&self, theme: &Theme) -> Option<AnyElement> {
-        let alpha = self.alpha.value.clamp(0., 1.);
-        let slot = div()
-            .absolute()
-            .left(px(self.x.value))
-            .top(px(self.y.value - 20.))
-            .h(px(40.))
-            .flex()
-            .items_center()
-            .opacity(alpha)
-            .child(self.pill(theme).rounded_full().px(px(12.)));
-        (alpha >= 0.02).then(|| deferred(slot).into_any_element())
     }
 }

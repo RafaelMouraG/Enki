@@ -6,7 +6,7 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    div, ease_in_out, prelude::*, px, Animation, AnimationExt as _, AnyElement, Context,
+    div, ease_in_out, prelude::*, px, Animation, AnimationExt as _, AnyElement, App, Context,
     FontWeight, MouseButton, SharedString, Window,
 };
 
@@ -21,11 +21,11 @@ use crate::{
             ease_out_cubic, glass, glass_shadow, glass_styled, hover_track, icon, icon_sized,
             liquid_highlights, segmented, ClickHandler, SegmentOption, StyledExt as _,
         },
-        content_viewport,
         day::{self, day, Today},
-        gauge, on_model, page_padding_x, player,
+        gauge, on_model, player,
         ring::ring,
         root::{faded, RootView, TITLEBAR_HEIGHT},
+        Room, Wish,
     },
 };
 
@@ -34,8 +34,39 @@ const PLAYER_RADIUS: gpui::Pixels = px(18.);
 const CONTROLS_H: f32 = 64.;
 const CHIP_H: f32 = 30.;
 const PLAYER_H: f32 = 60.;
+/// Clear of the scale on the right.
+const GAUGE_ROOM: f32 = 84.;
+/// Left free around everything but the clock, which sets its own size.
+const SIDES: f32 = 16.;
 
-pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootView>) -> AnyElement {
+/// Width of a clock reading as a multiple of its digits' height, which hours make
+/// smaller.
+fn reading(text: &str) -> (f32, f32) {
+    let shrink = if text.matches(':').count() > 1 { 0.68 } else { 1. };
+    (clock_width(text), shrink)
+}
+
+/// What the page asks for in a window of this size.
+pub fn wish(view: &RootView, (width, height): (f32, f32), cx: &App) -> Wish {
+    let inner = if Theme::get(cx).scene {
+        let (ratio, shrink) = reading(&view.model.read(cx).clock_text());
+        let below = height - TITLEBAR_HEIGHT;
+        ratio * shrink * (width * 0.165).min(below * 0.235).clamp(60., 230.)
+    } else {
+        RING
+    };
+    Wish {
+        inner,
+        right: GAUGE_ROOM,
+    }
+}
+
+pub fn render(
+    view: &mut RootView,
+    room: &Room,
+    window: &mut Window,
+    cx: &mut Context<RootView>,
+) -> AnyElement {
     let model = view.model.clone();
     let theme = Theme::get(cx).clone();
     let theme = &theme;
@@ -49,7 +80,6 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
         has_wallpaper,
         current_task,
         now_playing,
-        sidebar_open,
         today,
     ) = {
         let enki = model.read(cx);
@@ -65,7 +95,6 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
             enki.wallpaper.is_some(),
             enki.current_task_title().map(str::to_string),
             enki.now_playing.clone(),
-            enki.settings.sidebar_open,
             Today {
                 day: Day {
                     done: so_far.pomodoros,
@@ -80,8 +109,7 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
         )
     };
     let tide = view.tide.clone();
-    let (avail_w, avail_h) = content_viewport(window, sidebar_open);
-    let pad_x = page_padding_x(avail_w);
+    let avail_h = room.height;
     let main_gap = if avail_h < 580. { 18. } else { 28. };
     // What everything but the clock takes, from the gap below it to the bottom.
     let below_clock = {
@@ -100,17 +128,14 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
     let clock_block: AnyElement = match &tide {
         Some(tide) => {
             // The scene draws the digits; this only keeps their place.
-            let long = clock_text.matches(':').count() > 1;
-            let cap = (avail_w * 0.185).min(avail_h * 0.235).clamp(60., 230.)
-                * if long { 0.68 } else { 1. };
-            let width = clock_width(&clock_text) * cap;
+            let cap = room.inner / reading(&clock_text).0;
             // Low enough that the usual lengths have water at the digits' feet.
             let window_h = avail_h + TITLEBAR_HEIGHT;
             let wish = window_h * 0.44 - cap * 0.58 - TITLEBAR_HEIGHT;
             let drop_by = wish.min(avail_h - cap * 1.16 - below_clock).max(0.);
             div()
                 .flex_none()
-                .w(px(width))
+                .w(px(room.inner))
                 .h(px(cap * 1.16))
                 .mt(px(drop_by))
                 .child(tide.digits(&clock_text, cap, theme))
@@ -118,7 +143,7 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
         }
         None => {
             let ring_size = (avail_h - below_clock)
-                .min(avail_w - 2. * pad_x - 16.)
+                .min(room.inner)
                 .clamp(160., RING);
             let clock_font_size = (ring_size * (76. / RING)).round();
             let clock_line_height = (ring_size * (84. / RING)).round();
@@ -406,14 +431,14 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
         })
         .children(player_card);
 
-    let room = (avail_w - 2. * pad_x).min(560.);
     div()
         .id("timer-page")
         .flex()
         .flex_col()
         .items_center()
         .size_full()
-        .px(px(pad_x) + view.margin())
+        .pl(px(room.left + SIDES))
+        .pr(px(room.right + SIDES))
         .pb(px(10.))
         .overflow_y_scroll()
         .child(
@@ -430,7 +455,14 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
                 .child(controls)
                 .children(has_below.then_some(below)),
         )
-        .child(day(&today, tide.as_ref(), room, theme, window, cx))
+        .child(day(
+            &today,
+            tide.as_ref(),
+            (room.width - 2. * SIDES).min(560.),
+            theme,
+            window,
+            cx,
+        ))
         .into_any_element()
 }
 
@@ -543,19 +575,19 @@ pub fn heading(view: &RootView, window: &mut Window, cx: &mut Context<RootView>)
 pub fn side_gauge(
     view: &RootView,
     height: f32,
+    room: &Room,
     window: &mut Window,
     cx: &mut Context<RootView>,
 ) -> Option<AnyElement> {
     let tide = view.tide.clone()?;
     let theme = Theme::get(cx).clone();
-    let (sidebar_open, adjustable) = {
-        let enki = view.model.read(cx);
-        let ready = enki.timer.is_idle() && enki.timer.phase() == Phase::Focus;
-        (enki.settings.sidebar_open, ready)
+    let adjustable = {
+        let timer = &view.model.read(cx).timer;
+        timer.is_idle() && timer.phase() == Phase::Focus
     };
-    let (avail_w, avail_h) = content_viewport(window, sidebar_open);
     let shown = view.parts.scale.value;
-    (avail_w >= 460. && avail_h >= 400. && shown > 0.01).then(|| {
+    let fits = room.width >= 360. && room.height >= 400.;
+    (fits && shown > 0.01).then(|| {
         let tank = Tank::for_height(height);
         gauge::gauge(&tide, tank, adjustable, shown, &view.model, &theme, window, cx)
     })

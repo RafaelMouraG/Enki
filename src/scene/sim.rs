@@ -156,6 +156,8 @@ pub struct Simulation {
     pub frost: Spring,
     /// 1 on pages where the scene is only a backdrop.
     pub calm: Spring,
+    /// The calm corner: up to where, from where not at all, and its bottom.
+    pub lull: [Spring; 3],
     pub gauge_opacity: Spring,
     pub gauge_x: f32,
     /// 1 while the pointer holds or could grab the float.
@@ -185,6 +187,9 @@ pub struct Simulation {
     dice: Dice,
 }
 
+/// The edges of the calm corner when there's none.
+const AWAY: (f32, f32) = (-120.0, 0.0);
+
 /// Wavelength of the longest surface wave, in logical pixels.
 pub const LONGEST_WAVE: f32 = 250.0;
 /// Each octave is this much shorter than the one before.
@@ -206,6 +211,7 @@ impl Simulation {
             clock_opacity: Spring::new(0.0, 1.6, 1.0),
             frost: Spring::new(0.0, 0.42, 1.0),
             calm: Spring::new(input.calm, 1.1, 1.0),
+            lull: [AWAY.0, AWAY.1, 0.0].map(|at| Spring::new(at, 1.7, 1.0)),
             gauge_opacity: Spring::new(0.0, 1.6, 1.0),
             gauge_x: input.gauge.map_or(0.0, |g| g.x),
             grab: Spring::new(0.0, 3.2, 0.7),
@@ -283,6 +289,7 @@ impl Simulation {
                     }
                 }
             }
+            SceneEvent::Dip { x, from, to } => self.stir((x, from), (x, to)),
             SceneEvent::Slosh { dx } => {
                 if !self.still() {
                     self.waves.tilt((dx * 7.0).clamp(-260.0, 260.0));
@@ -390,6 +397,7 @@ impl Simulation {
         let clock_moving = self.clock.iter().any(|s| !s.settled(0.05));
         !(self.frost.settled(0.002)
             && self.calm.settled(0.002)
+            && self.lull.iter().all(|edge| edge.settled(0.5))
             && self.clock_opacity.settled(0.002)
             && self.gauge_opacity.settled(0.002)
             && self.grab.settled(0.002)
@@ -438,6 +446,7 @@ impl Simulation {
             ClockState::Paused => 0.0,
         };
         self.calm.target = self.input.calm;
+        self.lull(dt, instant);
         let raining = clock.rest && clock.state == ClockState::Running && !instant;
         self.rain.target = if raining { 1.0 } else { 0.0 };
 
@@ -485,6 +494,27 @@ impl Simulation {
         self.move_particles(dt, flow);
         self.advance_digits(dt, now, first || instant);
         self.advance_beads(dt, now, instant);
+    }
+
+    /// The calm corner comes from the wall and goes back there.
+    fn lull(&mut self, dt: f32, instant: bool) {
+        let [near, far, bottom] = &mut self.lull;
+        match self.input.lull {
+            Some(lull) => {
+                if far.value < 1.0 {
+                    bottom.jump(lull.bottom);
+                }
+                (near.target, far.target) = (lull.near, lull.far);
+                bottom.target = lull.bottom;
+            }
+            None => (near.target, far.target) = AWAY,
+        }
+        for edge in &mut self.lull {
+            if instant {
+                edge.jump(edge.target);
+            }
+            edge.step(dt);
+        }
     }
 
     fn advance_waves(&mut self, dt: f32, flow: f32, level_speed: f32) {

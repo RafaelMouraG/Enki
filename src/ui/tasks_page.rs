@@ -15,35 +15,36 @@ use crate::{
         components::{
             button, card, icon, icon_sized, page_title, section_label, ButtonKind, SurfaceExt as _,
         },
-        content_viewport,
         drops::drops,
-        on_model, page_padding_x,
+        on_model,
         root::RootView,
+        scrolling, Room,
     },
 };
 
-const PAGE_MAX_W: f32 = 720.;
+pub const WIDTH: f32 = 656.;
 
-pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootView>) -> AnyElement {
+pub fn render(
+    view: &mut RootView,
+    room: &Room,
+    window: &mut Window,
+    cx: &mut Context<RootView>,
+) -> AnyElement {
     let input_focused = view.task_input.focus_handle(cx).is_focused(window);
     let model = view.model.clone();
     let new_estimate = view.new_task_estimate;
     let editing_task = view.editing_task.clone();
     let edit_task_input = view.edit_task_input.clone();
     let theme = Theme::get(cx).clone();
-    let (open, done, current, sidebar_open): (Vec<Task>, Vec<Task>, Option<String>, bool) = {
+    let (open, done, current): (Vec<Task>, Vec<Task>, Option<String>) = {
         let enki = model.read(cx);
         (
             enki.open_tasks().cloned().collect(),
             enki.tasks.iter().filter(|t| t.done).cloned().collect(),
             enki.current_task.clone(),
-            enki.settings.sidebar_open,
         )
     };
-    let (avail_w, _) = content_viewport(window, sidebar_open);
-    let pad_x = page_padding_x(avail_w);
-    let inner_w = avail_w.min(PAGE_MAX_W) - 2. * pad_x;
-    let compact = inner_w < 460.;
+    let compact = room.inner < 460.;
 
     let summary = match (open.len(), done.len()) {
         (0, 0) => {
@@ -617,40 +618,23 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
             .child(div().text_size(px(14.)).child("Nada pendente por aqui."))
     });
 
-    div()
-        .id("tasks-page")
-        .size_full()
-        .px(view.margin())
-        .overflow_y_scroll()
-        .track_scroll(&view.scroll)
+    let title = div()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(page_title(&theme, "Tarefas"))
         .child(
             div()
-                .flex()
-                .flex_col()
-                .gap(px(16.))
-                .w_full()
-                .max_w(px(PAGE_MAX_W))
-                .mx_auto()
-                .px(px(pad_x))
-                .pt(px(24.))
-                .pb(px(48.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.))
-                        .child(page_title(&theme, "Tarefas"))
-                        .child(
-                            div()
-                                .text_size(px(14.))
-                                .text_color(theme.text_muted)
-                                .child(summary),
-                        ),
-                )
-                .child(add_row)
-                .children(open_list)
-                .children(empty)
-                .children(done_section),
-        )
-        .into_any_element()
+                .text_size(px(14.))
+                .text_color(theme.text_muted)
+                .child(summary),
+        );
+    let contents = div()
+        .gap(px(16.))
+        .child(title)
+        .child(add_row)
+        .children(open_list)
+        .children(empty)
+        .children(done_section);
+    scrolling("tasks-page", room, &view.scroll, contents)
 }

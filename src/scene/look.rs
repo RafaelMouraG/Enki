@@ -2,7 +2,7 @@
 
 use gpui::Hsla;
 
-use crate::color::Oklch;
+use crate::color::{self, Oklch};
 
 type Linear = [f32; 3];
 
@@ -71,6 +71,15 @@ impl Look {
                 dim,
             }
         }
+    }
+
+    /// What the scene fades towards behind the other pages.
+    pub fn haze(&self) -> Hsla {
+        let mut haze = self.scrim;
+        for (part, air) in haze.iter_mut().zip(self.air_low) {
+            *part = (*part + air) / 2.0;
+        }
+        color::from_linear(haze)
     }
 
     fn parts(&self) -> [f32; 29] {

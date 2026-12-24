@@ -16,36 +16,38 @@ use crate::{
             button, card, count_up, icon_sized, page_title, section_label, segmented, ButtonKind,
             SegmentOption, StyledExt as _, SurfaceExt as _,
         },
-        content_viewport, format_minutes, on_model, page_padding_x,
+        format_minutes, on_model,
         root::RootView,
-        vinyl,
+        scrolling, vinyl, Room,
     },
 };
 
-const PAGE_MAX_W: f32 = 820.;
+pub const WIDTH: f32 = 756.;
 /// Below this the poster shrinks and its numbers go two by two.
 const COMPACT_W: f32 = 560.;
 
-pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootView>) -> AnyElement {
+pub fn render(
+    view: &mut RootView,
+    room: &Room,
+    window: &mut Window,
+    cx: &mut Context<RootView>,
+) -> AnyElement {
     let model = view.model.clone();
     let mut theme = Theme::get(cx).clone();
     if let Some(cover) = model.read(cx).cover.as_ref().filter(|_| theme.scene) {
         // In the colors of the cover, like the water behind the page.
         theme = theme.around(cover.tint);
     }
-    let (wrapped, period, focus_only, tracking_enabled, sidebar_open) = {
+    let (wrapped, period, focus_only, tracking_enabled) = {
         let enki = model.read(cx);
         (
             enki.wrapped.clone(),
             enki.wrapped_period,
             enki.wrapped_focus_only,
             enki.settings.now_playing && enki.settings.track_music,
-            enki.settings.sidebar_open,
         )
     };
-    let (avail_w, _) = content_viewport(window, sidebar_open);
-    let pad_x = page_padding_x(avail_w);
-    let inner_w = avail_w.min(PAGE_MAX_W) - 2. * pad_x;
+    let inner_w = room.inner;
 
     let period_switcher = segmented(
         "wrapped-period",
@@ -201,28 +203,12 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
         vec![hero, rankings, footer]
     };
 
-    div()
-        .id("wrapped-page")
-        .size_full()
-        .px(view.margin())
-        .overflow_y_scroll()
-        .track_scroll(&view.scroll)
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(16.))
-                .w_full()
-                .max_w(px(PAGE_MAX_W))
-                .mx_auto()
-                .px(px(pad_x))
-                .pt(px(24.))
-                .pb(px(48.))
-                .child(page_title(&theme, "Wrapped"))
-                .child(filters)
-                .children(body),
-        )
-        .into_any_element()
+    let contents = div()
+        .gap(px(16.))
+        .child(page_title(&theme, "Wrapped"))
+        .child(filters)
+        .children(body);
+    scrolling("wrapped-page", room, &view.scroll, contents)
 }
 
 /// The poster on top: the record, whose it is, and the period in numbers.

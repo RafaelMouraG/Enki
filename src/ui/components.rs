@@ -438,13 +438,13 @@ pub trait StyledExt: Styled + ParentElement + Sized {
 impl<T: Styled + ParentElement> StyledExt for T {}
 
 pub trait SurfaceExt: Styled + ParentElement + Sized {
-    /// A card surface: glass in the liquid style, a filled panel otherwise.
+    /// A card surface: glass in the liquid style, a panel otherwise.
     /// Call it on a `relative` element before adding other children.
     fn surface(self, key: impl Into<SharedString>, radius: Pixels, theme: &Theme) -> Self {
         if theme.liquid() {
             self.child(glass(key, radius, theme))
         } else {
-            self.bg(theme.surface).border_1().border_color(theme.border)
+            self.bg(theme.card).border_1().border_color(theme.border)
         }
     }
 }

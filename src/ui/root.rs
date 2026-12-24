@@ -23,18 +23,18 @@ use crate::{
     native,
     scene::{self, Look, Wall},
     state::{Enki, Page},
-    theme::{radius, sidebar_width, with_alpha, Theme, UI_FONT},
+    theme::{radius, with_alpha, Theme, UI_FONT},
     timer::Phase,
     ui::{
         components::StyledExt as _,
         components::{ease_out_cubic, icon, icon_button, icon_sized, WindowDrag},
         on_model, settings_page,
-        sidebar::{self, Rail, RAIL_SPACE},
+        sidebar::{self, Rail},
         stats_page, tasks_page,
         text_input::{TextInput, TextInputEvent},
         timer_page,
         water::{self, Tide, Water},
-        wrapped_page,
+        wrapped_page, Room, Wish,
     },
     wallpaper::WallpaperContent,
 };
@@ -307,7 +307,7 @@ pub struct RootView {
 
 /// Parts of the window that come and go: 1 in place, 0 away.
 pub struct Parts {
-    /// Closed, it's down to a capsule of icons.
+    /// Closed, only its marks are left.
     pub sidebar: Spring,
     /// The line about the session under way, instead of the phase switch.
     pub underway: Spring,
@@ -419,9 +419,17 @@ impl RootView {
         }
     }
 
-    /// What a page keeps free at the sides for the closed sidebar.
-    pub fn margin(&self) -> Pixels {
-        px(RAIL_SPACE * (1. - self.parts.sidebar.value).clamp(0., 1.))
+    /// Where the page goes in a window of this size, next to the sidebar.
+    fn room(&self, page: Page, size: (f32, f32), cx: &App) -> Room {
+        let wide = |inner: f32| Wish { inner, right: 0. };
+        let wish = match page {
+            Page::Timer => timer_page::wish(self, size, cx),
+            Page::Tasks => wide(tasks_page::WIDTH),
+            Page::Stats => wide(stats_page::WIDTH),
+            Page::Wrapped => wide(wrapped_page::WIDTH),
+            Page::Settings(_) => wide(settings_page::WIDTH),
+        };
+        wish.room(size, self.parts.sidebar.value)
     }
 
     pub fn focus_task_input(&self, window: &mut Window, cx: &mut App) {
@@ -443,19 +451,16 @@ impl RootView {
         cx.notify();
     }
 
-    /// `title` goes at the start and `heading` in the middle.
+    /// `title` goes at the start and `heading` in the middle, or this far from it.
     fn titlebar(
         &self,
         title: Option<AnyElement>,
-        heading: Option<AnyElement>,
+        heading: Option<(AnyElement, f32)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let client_decorated = matches!(window.window_decorations(), Decorations::Client { .. });
-        // Clear of the button for the sidebar, which stays where it is.
-        let closed = (1. - self.parts.sidebar.value).clamp(0., 1.);
-        let start = 20. + (TOGGLE_X + TOGGLE_SIZE + 8. - 20.) * closed;
         let mini_btn = icon_button(
             "titlebar-mini",
             Icon::Mini,
@@ -490,11 +495,14 @@ impl RootView {
                     div()
                         .flex()
                         .w_full()
-                        .pl(px(start))
+                        // Clear of the button for the sidebar.
+                        .pl(px(TOGGLE_X + TOGGLE_SIZE + 8.))
                         .children(title),
                 ),
             )
-            .children(heading)
+            .children(heading.map(|(heading, shift)| {
+                div().relative().flex_none().left(px(shift)).child(heading)
+            }))
             .child(
                 div().flex_1().min_w_0().child(
                     div()
@@ -510,7 +518,7 @@ impl RootView {
             )
     }
 
-    /// Opens and closes the sidebar. It's on top of it when it's open.
+    /// Opens and closes the sidebar.
     fn sidebar_toggle(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::get(cx).clone();
         let toggle = icon_button(
@@ -813,6 +821,7 @@ impl RootView {
     /// Tells the water scene about this frame.
     fn begin_water(
         &mut self,
+        room: &Room,
         size: (f32, f32),
         offset: Point<Pixels>,
         window: &Window,
@@ -826,6 +835,7 @@ impl RootView {
             let enki = self.model.read(cx);
             let mut input = water::describe(enki, Theme::get(cx), size, window);
             input.calm = if enki.page == Page::Timer { 0. } else { 1. };
+            input.lull = sidebar::lull(self, room, cx);
             let wall = match &enki.cover {
                 // The tank takes on the cover on the poster.
                 Some(cover) if enki.page == Page::Wrapped => {
@@ -1115,9 +1125,9 @@ impl Render for RootView {
         if self.parts.step(sidebar_open, !idle, sets_length, instant) {
             window.request_animation_frame();
         }
-        let slide = self.parts.sidebar.value;
         let sliding = !self.parts.sidebar.settled(0.001);
-        self.tide = self.begin_water(inner_size, offset, window, cx).map(|tide| Tide {
+        let room = self.room(page, inner_size, cx);
+        self.tide = self.begin_water(&room, inner_size, offset, window, cx).map(|tide| Tide {
             // The digits ride along with the page instead of trailing behind it.
             live: tide.live || sliding,
             ..tide
@@ -1126,25 +1136,28 @@ impl Render for RootView {
         let title = self.page_title(cx);
         let background = self.background(corners, inner_size, cx);
         let shades = self.shades(corners, cx);
-        let heading = (page == Page::Timer).then(|| timer_page::heading(self, window, cx));
+        // In the middle of the page.
+        let heading = (page == Page::Timer).then(|| {
+            let shift = (room.left - room.right) / 2.;
+            (timer_page::heading(self, window, cx), shift)
+        });
         let titlebar = self
             .titlebar(title, heading, window, cx)
             .into_any_element();
         let body: AnyElement = match page {
-            Page::Timer => timer_page::render(self, window, cx),
-            Page::Tasks => tasks_page::render(self, window, cx),
-            Page::Stats => stats_page::render(self, window, cx),
-            Page::Wrapped => wrapped_page::render(self, window, cx),
-            Page::Settings(section) => settings_page::render(self, section, window, cx),
+            Page::Timer => timer_page::render(self, &room, window, cx),
+            Page::Tasks => tasks_page::render(self, &room, window, cx),
+            Page::Stats => stats_page::render(self, &room, window, cx),
+            Page::Wrapped => wrapped_page::render(self, &room, window, cx),
+            Page::Settings(section) => settings_page::render(self, &room, section, window, cx),
         };
         let body = entrance(&page_key(page), body, Theme::get(cx));
-        let left_corners = [corners.tl, corners.bl];
-        let sidebar = sidebar::render(self, inner_size.1, left_corners, window, cx);
+        let sidebar = sidebar::render(self, &room, offset, window, cx);
         let toggle = self.sidebar_toggle(window, cx);
         let tide = self.tide.clone();
         let error_toast = self.error_toast(cx);
         let gauge = match page {
-            Page::Timer => timer_page::side_gauge(self, inner_size.1, window, cx),
+            Page::Timer => timer_page::side_gauge(self, inner_size.1, &room, window, cx),
             _ => None,
         };
 
@@ -1190,9 +1203,7 @@ impl Render for RootView {
             .text_color(theme.text)
             .when(!theme.native_backdrop, |d| d.bg(theme.window_bg))
             .children(background)
-            // Over the whole window, or the floating sidebar's gaps show a seam.
             .children(shades)
-            .child(div().flex_none().w(sidebar_width() * slide.max(0.)))
             .child(
                 div()
                     .id("main")

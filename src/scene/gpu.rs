@@ -121,6 +121,7 @@ struct FrameData {
     gauge: [f32; 4],
     pointer: [f32; 4],
     misc: [f32; 4],
+    lull: [f32; 4],
     slots: [[f32; 4]; SLOTS],
     slot_extra: [[f32; 4]; SLOTS],
 }
@@ -849,6 +850,7 @@ impl Renderer {
                 sim.rain_time,
                 sim.beads[0].opacity.value.clamp(0.0, 1.0),
             ],
+            lull: [sim.lull[0].value, sim.lull[1].value, sim.lull[2].value, 0.0],
             slots,
             slot_extra,
         };
@@ -890,8 +892,10 @@ impl Renderer {
                 self.fill_mips(&mut encoder, picture, levels);
             }
         }
-        // On the timer the blur is only a trace of glow: now and then is enough.
-        let blur = sim.calm.value > 0.004 || self.frames.is_multiple_of(4);
+        // On the timer the blur is a trace of glow, and what's behind the names of
+        // the sidebar: now and then is enough, but not for a frame that stays.
+        let pause = if sim.lull[1].value > 1.0 { 2 } else { 4 };
+        let blur = sim.calm.value > 0.004 || sim.resting() || self.frames.is_multiple_of(pause);
         if !fresh {
             self.soften(&mut encoder, targets, true, blur);
         }

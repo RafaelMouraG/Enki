@@ -26,7 +26,7 @@ pub fn from_linear(color: [f32; 3]) -> Hsla {
     Rgba { r, g, b, a: 1.0 }.into()
 }
 
-fn linear_to_srgb(c: f32) -> f32 {
+pub fn linear_to_srgb(c: f32) -> f32 {
     if c <= 0.003_130_8 {
         c * 12.92
     } else {

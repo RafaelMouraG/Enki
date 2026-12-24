@@ -19,12 +19,12 @@ use crate::{
             button, card, icon, icon_sized, keycap, page_title, section_label, setting_row, slider,
             stepper, toggle, ButtonKind, StyledExt as _, SurfaceExt as _, SLIDER_WIDTH,
         },
-        content_viewport, page_padding_x,
         root::RootView,
+        scrolling, Room,
     },
 };
 
-const PAGE_MAX_W: f32 = 760.;
+pub const WIDTH: f32 = 696.;
 
 /// Click handler that edits settings.
 fn set(
@@ -118,14 +118,12 @@ fn stop_slider(
 
 pub fn render(
     view: &mut RootView,
+    room: &Room,
     section: SettingsSection,
     window: &mut Window,
     cx: &mut Context<RootView>,
 ) -> AnyElement {
-    let sidebar_open = view.model.read(cx).settings.sidebar_open;
-    let (avail_w, _) = content_viewport(window, sidebar_open);
-    let pad_x = page_padding_x(avail_w);
-    let inner_w = avail_w.min(PAGE_MAX_W) - 2. * pad_x;
+    let inner_w = room.inner;
     let slider_w = if inner_w < 500. { 190. } else { SLIDER_WIDTH };
 
     let content: Vec<AnyElement> = match section {
@@ -136,27 +134,11 @@ pub fn render(
         SettingsSection::Shortcuts => shortcuts(cx),
     };
     let theme = Theme::get(cx);
-    div()
-        .id("settings-page")
-        .size_full()
-        .px(view.margin())
-        .overflow_y_scroll()
-        .track_scroll(&view.scroll)
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .w_full()
-                .max_w(px(PAGE_MAX_W))
-                .mx_auto()
-                .px(px(pad_x))
-                .pt(px(24.))
-                .pb(px(64.))
-                .child(page_title(theme, section.label()).pb(px(12.)))
-                .children(content),
-        )
-        .into_any_element()
+    let contents = div()
+        .gap(px(8.))
+        .child(page_title(theme, section.label()).pb(px(12.)))
+        .children(content);
+    scrolling("settings-page", room, &view.scroll, contents)
 }
 
 fn general(view: &mut RootView, window: &mut Window, cx: &mut Context<RootView>) -> Vec<AnyElement> {
@@ -230,7 +212,7 @@ fn general(view: &mut RootView, window: &mut Window, cx: &mut Context<RootView>)
                 theme,
                 false,
                 "Histórico de música (Wrapped)",
-                Some("Registra faixas tocadas para montar seu Wrapped na barra lateral.".into()),
+                Some("Registra faixas tocadas para montar seu Wrapped.".into()),
                 div()
                     .flex()
                     .items_center()
@@ -287,9 +269,7 @@ fn tank_preview(dark: bool, ends: (bool, bool), width: f32, theme: &Theme) -> Di
     let corner = radius::LG;
     // The little sidebar goes first when there's no room next to the clock.
     let sidebar = ends.0 && width >= 84.;
-    let digits = ((width - if sidebar { 45. } else { 0. }) * 0.36).clamp(18., 30.);
-    let pane = with_alpha(gpui::white(), if dark { 0.11 } else { 0.5 });
-    let line = with_alpha(ink, 0.3);
+    let digits = (width * 0.36).clamp(18., 30.);
     let round = move |d: Div, top: bool, bottom: bool| {
         d.when(top && ends.0, |d| d.rounded_tl(corner))
             .when(top && ends.1, |d| d.rounded_tr(corner))
@@ -321,29 +301,33 @@ fn tank_preview(dark: bool, ends: (bool, bool), width: f32, theme: &Theme) -> Di
                 )),
         )
         .when(sidebar, |d| {
-            d.child(
+            let mark = |ix: usize, width: f32, alpha: f32| {
                 div()
                     .absolute()
-                    .left(px(7.))
-                    .top(px(7.))
-                    .bottom(px(7.))
-                    .w(px(38.))
-                    .rounded(px(7.))
-                    .bg(pane)
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.))
-                    .p(px(7.))
-                    .children([18., 24., 20., 24.].map(|w| {
-                        div().h(px(3.)).w(px(w)).rounded_full().bg(line)
-                    })),
-            )
+                    .left(px(9.))
+                    .top(px(16. + 3. * ix as f32))
+                    .w(px(width))
+                    .h(px(1.))
+                    .bg(with_alpha(ink, alpha))
+            };
+            let marks = (1..=16).map(|ix| match ix % 4 {
+                0 => mark(ix, 7., 0.55),
+                _ => mark(ix, 4., 0.3),
+            });
+            let pearl = div()
+                .absolute()
+                .left(px(18.))
+                .top(px(13.5))
+                .size(px(6.))
+                .rounded_full()
+                .bg(if dark { ink } else { deep });
+            d.children(marks).child(mark(0, 11., 0.9)).child(pearl)
         })
         .child(
             div()
                 .absolute()
                 .top(px(37.))
-                .left(px(if sidebar { 45. } else { 0. }))
+                .left_0()
                 .right_0()
                 .flex()
                 .justify_center()
@@ -860,11 +844,11 @@ fn appearance(
             "Vidro",
             Some(match s.glass {
                 Glass::Liquid if crate::native::glass_supported() => {
-                    "Barra lateral e controles de vidro do sistema, que refratam o fundo.".into()
+                    "Cartões e controles de vidro do sistema, que refratam o fundo.".into()
                 }
-                Glass::Liquid => "Barra lateral flutuante e controles com bordas de vidro.".into(),
+                Glass::Liquid => "Cartões e controles com bordas de vidro.".into(),
                 Glass::Translucent => {
-                    "Com plano de fundo, a barra lateral fica translúcida sobre ele.".into()
+                    "Cartões translúcidos sobre o fundo, sem efeitos do sistema.".into()
                 }
                 Glass::Solid => "Superfícies opacas.".into(),
             }),

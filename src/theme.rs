@@ -1,7 +1,7 @@
 //! Design tokens. Every color in the UI comes from here so light/dark, accent
 //! and wallpaper tinting stay consistent.
 
-use gpui::{px, rgb, App, BoxShadow, Font, FontFeatures, FontWeight, Global, Hsla, Pixels, Rgba};
+use gpui::{px, rgb, App, BoxShadow, Font, FontFeatures, FontWeight, Global, Hsla, Rgba};
 use std::sync::Arc;
 
 use crate::{
@@ -23,8 +23,9 @@ pub struct Theme {
     pub drawn_glass: bool,
 
     pub window_bg: Hsla,
-    pub sidebar_bg: Hsla,
     pub surface: Hsla,
+    /// Cards that aren't glass.
+    pub card: Hsla,
     pub surface_hover: Hsla,
     pub surface_active: Hsla,
     pub control: Hsla,
@@ -142,11 +143,6 @@ impl Theme {
         let accent: Hsla = accent_rgb.into();
 
         if is_dark {
-            let sidebar_alpha = match (native_glass, translucent) {
-                (true, _) => 0.0,
-                (false, true) => 0.72,
-                (false, false) => 1.0,
-            };
             Theme {
                 is_dark,
                 reduce_motion: settings.reduce_motion,
@@ -155,8 +151,8 @@ impl Theme {
                 native_backdrop,
                 drawn_glass,
                 window_bg: t(0x14181d),
-                sidebar_bg: with_alpha(t(0x1a1e23), sidebar_alpha),
                 surface: t(0x1c2126),
+                card: with_alpha(t(0x1c2126), if translucent { 0.62 } else { 1.0 }),
                 surface_hover: panel(0x23282e, 0.07),
                 surface_active: panel(0x2a2f35, 0.13),
                 control: panel(0x242a30, 0.09),
@@ -189,11 +185,6 @@ impl Theme {
                 },
             }
         } else {
-            let sidebar_alpha = match (native_glass, translucent) {
-                (true, _) => 0.0,
-                (false, true) => 0.7,
-                (false, false) => 1.0,
-            };
             Theme {
                 is_dark,
                 reduce_motion: settings.reduce_motion,
@@ -202,8 +193,12 @@ impl Theme {
                 native_backdrop,
                 drawn_glass,
                 window_bg: t(0xffffff),
-                sidebar_bg: with_alpha(t(0xf3f4f6), sidebar_alpha),
                 surface: t(0xf6f7f9),
+                card: if translucent {
+                    with_alpha(rgb(0xffffff).into(), 0.5)
+                } else {
+                    t(0xf6f7f9)
+                },
                 surface_hover: panel(0xeef0f3, 0.05),
                 surface_active: panel(0xe7eaee, 0.09),
                 control: if translucent {
@@ -258,7 +253,7 @@ impl Theme {
         }
     }
 
-    /// Liquid style: floating glass sidebar and glass controls.
+    /// Liquid style: cards and controls made of glass.
     pub fn liquid(&self) -> bool {
         self.native_glass || self.drawn_glass
     }
@@ -415,10 +410,6 @@ fn accent_from_wallpaper(tint: Rgba, is_dark: bool) -> Rgba {
     };
     c.a = 1.0;
     c.to_rgb()
-}
-
-pub fn sidebar_width() -> Pixels {
-    px(260.)
 }
 
 #[cfg(test)]

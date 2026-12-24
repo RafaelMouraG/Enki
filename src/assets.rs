@@ -36,8 +36,6 @@ macro_rules! icons {
 }
 
 icons! {
-    ArrowLeft => "arrow-left",
-    Bell => "bell",
     Chart => "chart",
     Check => "check",
     ChevronDown => "chevron-down",
@@ -48,7 +46,6 @@ icons! {
     Expand => "expand",
     Flame => "flame",
     Image => "image",
-    Keyboard => "keyboard",
     ListChecks => "list-checks",
     Mini => "mini",
     Minus => "minus",
@@ -65,10 +62,8 @@ icons! {
     Skip => "skip",
     SkipBack => "skip-back",
     SkipForward => "skip-forward",
-    Sliders => "sliders",
     Sun => "sun",
     Target => "target",
-    Timer => "timer",
     Trash => "trash",
     Trophy => "trophy",
     WinClose => "win-close",

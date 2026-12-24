@@ -1,4 +1,6 @@
 pub mod components;
+mod drops;
+mod gauge;
 pub mod mini;
 mod player;
 pub mod ring;
@@ -9,6 +11,7 @@ mod stats_page;
 mod tasks_page;
 pub mod text_input;
 mod timer_page;
+mod water;
 mod wrapped_page;
 
 use gpui::{App, ClickEvent, Context, Entity, Window};

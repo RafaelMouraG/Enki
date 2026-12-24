@@ -9,7 +9,7 @@ struct Frame {
     water: vec4f,         // level, eye height, perspective, liveliness
     state: vec4f,         // frost, calm, flash, light mode
     backdrop: vec4f,      // uv scale, uv offset
-    backdrop_info: vec4f, // kind, dim, softness (mip), clock weight
+    backdrop_info: vec4f, // kind (0 plain, 1 image, 2 see-through), dim, softness (mip), clock weight
     drift: vec4f,         // noise offsets, slow to fast
     phases: array<vec4f, 2>,
     air_top: vec4f,

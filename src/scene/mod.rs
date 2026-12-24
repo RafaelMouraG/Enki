@@ -7,6 +7,7 @@
 //!
 //! - [`sim`] moves everything (no GPU, tested on its own)
 //! - [`gpu`] draws a frame from it
+//! - [`stage`] runs both on a thread and shows the result
 //! - [`look`] picks the colors
 //! - [`glyphs`] turns the clock font into distance fields
 
@@ -14,11 +15,36 @@ pub mod glyphs;
 pub mod gpu;
 mod look;
 pub mod sim;
+pub mod stage;
 mod wave;
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
+};
+
+use serde::{Deserialize, Serialize};
 
 pub use look::Look;
+pub use stage::{Output, Stage, Wall};
+
+/// Cleared when a scene couldn't be drawn on this machine.
+static USABLE: AtomicBool = AtomicBool::new(true);
+
+pub fn usable() -> bool {
+    USABLE.load(Ordering::Relaxed)
+}
+
+pub fn give_up() {
+    USABLE.store(false, Ordering::Relaxed);
+}
+
+/// Whether the scene gets its own layer under GPUI's view, or is painted by
+/// GPUI as an image.
+pub fn has_own_layer() -> bool {
+    cfg!(target_os = "macos")
+        && !(cfg!(debug_assertions) && std::env::var_os("ENKI_DEBUG_SCENE_IMAGES").is_some())
+}
 
 /// The top of the scale on the side of the tank.
 pub const GAUGE_MINUTES: f32 = 90.0;
@@ -70,6 +96,21 @@ pub struct Clock {
     pub total: Duration,
     /// Length of a focus session: what a break fills the tank back up to.
     pub focus_total: Duration,
+}
+
+/// Width of a clock reading, as a multiple of its digits' height.
+pub fn clock_width(text: &str) -> f32 {
+    let ems: f32 = text
+        .bytes()
+        .map(|b| {
+            if b == b':' {
+                glyphs::COLON_ADVANCE
+            } else {
+                glyphs::DIGIT_ADVANCE
+            }
+        })
+        .sum();
+    ems / glyphs::CAP_HEIGHT
 }
 
 impl Clock {
@@ -164,12 +205,25 @@ impl Default for SceneInput {
 }
 
 /// How much GPU time the scene may take.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Quality {
     #[default]
     High,
     Balanced,
     Saver,
+}
+
+impl Quality {
+    pub const ALL: [Quality; 3] = [Quality::High, Quality::Balanced, Quality::Saver];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Quality::High => "Alta",
+            Quality::Balanced => "Equilibrada",
+            Quality::Saver => "Econômica",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

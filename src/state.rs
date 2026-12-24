@@ -16,6 +16,7 @@ use gpui::{
 use crate::{
     media::{MediaCommand, MediaWatcher, NowPlaying},
     notify,
+    scene::{self, Clock, ClockState, Wall},
     settings::Settings,
     store::{
         now, ListenRecord, MusicWrapped, SessionItem, SessionRecord, Stats, Store,
@@ -207,6 +208,9 @@ pub struct Enki {
     pub now_playing: Option<NowPlaying>,
     pub system_dark: bool,
     pub error: Option<String>,
+    /// Phases that ran to their end since the app opened; windows compare it to
+    /// celebrate once.
+    pub finished_phases: u32,
     /// Wall-clock start of the phase currently on the clock, for the history.
     phase_started_at: Option<i64>,
     media: MediaWatcher,
@@ -269,6 +273,7 @@ impl Enki {
             now_playing: None,
             system_dark: is_dark(cx.window_appearance()),
             error,
+            finished_phases: 0,
             phase_started_at: None,
             media,
             listen_tracker: ListenTracker::default(),
@@ -297,7 +302,8 @@ impl Enki {
             .wallpaper
             .as_ref()
             .is_some_and(Wallpaper::is_native_video);
-        Theme::build(&self.settings, self.system_dark, tint, has_native_video)
+        let scene = self.settings.water && scene::usable();
+        Theme::build(&self.settings, self.system_dark, tint, has_native_video, scene)
     }
 
     pub fn apply_theme(&self, cx: &mut App) {
@@ -470,6 +476,61 @@ impl Enki {
         }));
     }
 
+    // ---- Water scene -------------------------------------------------------
+
+    /// The timer as the scene sees it.
+    pub fn scene_clock(&self, now: Instant) -> Clock {
+        let timer = &self.timer;
+        let remaining = timer.remaining(now);
+        Clock {
+            rest: timer.phase().is_break(),
+            state: if timer.is_running() {
+                ClockState::Running
+            } else if timer.is_paused() {
+                ClockState::Paused
+            } else {
+                ClockState::Idle
+            },
+            remaining,
+            ends_at: timer.is_running().then(|| now + remaining),
+            total: timer.total(),
+            focus_total: timer.durations().focus,
+        }
+    }
+
+    /// The background image, as the scene can use it.
+    pub fn scene_wall(&self) -> Wall {
+        let Some(wallpaper) = &self.wallpaper else {
+            return Wall::Plain;
+        };
+        match &wallpaper.content {
+            WallpaperContent::Static => Wall::File(wallpaper.preview.clone()),
+            WallpaperContent::Animated(image) => Wall::Frames(image.clone()),
+            _ if wallpaper.is_native_video() && scene::has_own_layer() => Wall::SeeThrough,
+            WallpaperContent::Video { .. } => match &self.video_frame {
+                Some(frame) => Wall::Frames(frame.clone()),
+                None => Wall::File(wallpaper.preview.clone()),
+            },
+        }
+    }
+
+    /// Changes the focus length while the user drags the water level. Not saved
+    /// until [`Self::keep_focus_minutes`].
+    pub fn try_focus_minutes(&mut self, minutes: u32, cx: &mut Context<Self>) {
+        if self.settings.focus_minutes != minutes {
+            self.settings.focus_minutes = minutes;
+            self.timer.set_durations(self.settings.durations());
+            cx.notify();
+        }
+    }
+
+    pub fn keep_focus_minutes(&mut self, cx: &mut Context<Self>) {
+        if let Err(err) = self.settings.save() {
+            self.error = Some(format!("Não foi possível salvar as configurações: {err:#}"));
+        }
+        cx.notify();
+    }
+
     // ---- Timer -------------------------------------------------------------
 
     pub fn toggle_timer(&mut self, cx: &mut Context<Self>) {
@@ -546,6 +607,7 @@ impl Enki {
             }
         }) {
             self.record(finished);
+            self.finished_phases += 1;
             self.phase_started_at = self.timer.is_running().then(crate::store::now);
             if finished.phase == Phase::Focus && self.timer.phase().is_break() {
                 self.pause_media_for_break(cx);

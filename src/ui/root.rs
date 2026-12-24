@@ -5,24 +5,27 @@ use std::{path::PathBuf, sync::Arc, time::Instant};
 use gpui::{
     canvas, div, img, linear_color_stop, linear_gradient, point, prelude::*, px, AnyElement, App,
     BoxShadow, Context, Decorations, Entity, FocusHandle, Focusable, ImageId, ImageSource,
-    MouseButton, ObjectFit, Pixels, RenderImage, ResizeEdge, SharedString, Subscription, Tiling,
-    Window, WindowControlArea,
+    MouseButton, ObjectFit, Pixels, Point, RenderImage, ResizeEdge, SharedString, Subscription,
+    Tiling, Window, WindowControlArea,
 };
 use image::{Frame, RgbaImage};
 
 use crate::{
     actions,
     assets::Icon,
-    native,
+    motion::Spring,
+    native, scene,
     state::{Enki, Page},
-    theme::{radius, with_alpha, Theme, UI_FONT},
+    theme::{radius, sidebar_width, with_alpha, Theme, UI_FONT},
     timer::Phase,
     ui::{
         components::StyledExt as _,
         components::{icon, icon_button, icon_sized, WindowDrag},
         on_model, settings_page, sidebar, stats_page, tasks_page,
         text_input::{TextInput, TextInputEvent},
-        timer_page, wrapped_page,
+        timer_page,
+        water::{self, Tide, Water},
+        wrapped_page,
     },
     wallpaper::WallpaperContent,
 };
@@ -275,6 +278,12 @@ pub struct RootView {
     /// Which dropdown in the settings page is open.
     pub open_menu: Option<SharedString>,
     pub drag: WindowDrag,
+    /// This frame's connection to the water scene, when it's on.
+    pub tide: Option<Tide>,
+    water: Water,
+    /// 1 with the sidebar out, 0 with it tucked away.
+    sidebar_slide: Spring,
+    last_frame: Instant,
     rounded_wallpaper: RoundedWallpaperCache,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -286,8 +295,12 @@ impl RootView {
         let edit_task_input = cx.new(|cx| TextInput::new("Título da tarefa…", cx));
         let intention_input = cx.new(|cx| TextInput::new("No que você vai focar?", cx));
 
+        let sidebar_out = f32::from(u8::from(model.read(cx).settings.sidebar_open));
         let subscriptions = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
+            // The water slows down in windows nobody is using.
+            cx.observe_window_activation(window, |_, _, cx| cx.notify()),
+            cx.observe_window_bounds(window, |this, window, _| this.water.window_moved(window)),
             cx.observe_window_appearance(window, |this, window, cx| {
                 let appearance = window.appearance();
                 this.model
@@ -343,6 +356,10 @@ impl RootView {
                 .flatten()
                 .map(SharedString::from),
             drag: WindowDrag::default(),
+            tide: None,
+            water: Water::default(),
+            sidebar_slide: Spring::new(sidebar_out, 1.7, 0.92),
+            last_frame: Instant::now(),
             rounded_wallpaper: RoundedWallpaperCache::default(),
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -372,6 +389,7 @@ impl RootView {
         &self,
         title: AnyElement,
         sidebar_open: bool,
+        slide: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -409,8 +427,8 @@ impl RootView {
             .gap(px(8.))
             .h(px(TITLEBAR_HEIGHT))
             .pr(px(12.))
-            .pl(px(if !sidebar_open && lights {
-                TRAFFIC_LIGHTS_WIDTH
+            .pl(px(if lights {
+                TRAFFIC_LIGHTS_WIDTH + (20. - TRAFFIC_LIGHTS_WIDTH) * slide
             } else {
                 20.
             }))
@@ -478,6 +496,24 @@ impl RootView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let theme = Theme::get(cx).clone();
+        if theme.scene {
+            // The scene includes the wallpaper. With a layer of its own there's
+            // nothing to paint here.
+            self.rounded_wallpaper.clear(cx);
+            let image = self.water.image()?.clone();
+            return Some(
+                img(ImageSource::Render(image))
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Fill)
+                    .rounded_tl(corners.tl)
+                    .rounded_tr(corners.tr)
+                    .rounded_br(corners.br)
+                    .rounded_bl(corners.bl)
+                    .into_any_element(),
+            );
+        }
         if theme.native_backdrop || self.model.read(cx).wallpaper.is_none() {
             self.rounded_wallpaper.clear(cx);
             return None;
@@ -581,6 +617,8 @@ impl RootView {
     fn shades(&self, corners: WindowCorners, cx: &App) -> Option<AnyElement> {
         let theme = Theme::get(cx);
         self.model.read(cx).wallpaper.as_ref()?;
+        // The water already darkens the bottom.
+        let bottom = !theme.scene;
         Some(
             div()
                 .absolute()
@@ -600,21 +638,23 @@ impl RootView {
                             linear_color_stop(with_alpha(theme.scrim, 0.), 1.),
                         )),
                 )
-                .child(
-                    div()
-                        .absolute()
-                        .bottom_0()
-                        .left_0()
-                        .right_0()
-                        .h(px(200.))
-                        .rounded_bl(corners.bl)
-                        .rounded_br(corners.br)
-                        .bg(linear_gradient(
-                            180.,
-                            linear_color_stop(with_alpha(theme.scrim, 0.), 0.),
-                            linear_color_stop(with_alpha(theme.scrim, 0.6), 1.),
-                        )),
-                )
+                .when(bottom, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(200.))
+                            .rounded_bl(corners.bl)
+                            .rounded_br(corners.br)
+                            .bg(linear_gradient(
+                                180.,
+                                linear_color_stop(with_alpha(theme.scrim, 0.), 0.),
+                                linear_color_stop(with_alpha(theme.scrim, 0.6), 1.),
+                            )),
+                    )
+                })
                 .into_any_element(),
         )
     }
@@ -666,8 +706,14 @@ impl RootView {
     fn begin_glass(&self, window: &Window, cx: &App) {
         let theme = Theme::get(cx);
         let enki = self.model.read(cx);
+        let has_scene = theme.scene && scene::has_own_layer();
         let backdrop = theme.native_backdrop.then(|| {
-            let media = enki.wallpaper.as_ref().map(|w| match &w.content {
+            // The scene draws images itself; only videos stay under it.
+            let wallpaper = enki
+                .wallpaper
+                .as_ref()
+                .filter(|w| !has_scene || w.is_native_video());
+            let media = wallpaper.map(|w| match &w.content {
                 WallpaperContent::Static => native::BackdropMedia::Image(w.preview.as_path()),
                 WallpaperContent::Animated(img) => native::BackdropMedia::Animated(img.clone()),
                 WallpaperContent::Video {
@@ -681,9 +727,55 @@ impl RootView {
                 color: theme.window_bg,
                 media,
                 dim: with_alpha(theme.scrim, enki.settings.background_dim as f32 / 100.0),
+                scene: has_scene.then_some(px(0.)),
             }
         });
         native::glass_begin(window, theme.native_glass, backdrop);
+    }
+
+    /// Tells the water scene about this frame.
+    fn begin_water(
+        &mut self,
+        size: (f32, f32),
+        offset: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Tide> {
+        if !Theme::get(cx).scene {
+            self.water.drain(cx);
+            return None;
+        }
+        let (input, wall, finished) = {
+            let enki = self.model.read(cx);
+            let mut input = water::describe(enki, Theme::get(cx), size, window);
+            input.calm = if enki.page == Page::Timer { 0. } else { 1. };
+            (input, enki.scene_wall(), enki.finished_phases)
+        };
+        fn access(view: &mut RootView) -> &mut Water {
+            &mut view.water
+        }
+        let mut water = std::mem::take(&mut self.water);
+        let tide = water.begin(access, input, wall, finished, offset, window, cx);
+        self.water = water;
+        Some(tide)
+    }
+
+    /// Moves the sidebar along and returns how far out it is.
+    fn slide_sidebar(&mut self, open: bool, window: &Window, cx: &App) -> f32 {
+        let now = Instant::now();
+        let dt = now.saturating_duration_since(self.last_frame).as_secs_f32();
+        self.last_frame = now;
+        let slide = &mut self.sidebar_slide;
+        slide.target = f32::from(u8::from(open));
+        if Theme::get(cx).reduce_motion {
+            slide.jump(slide.target);
+        } else if !slide.settled(0.001) {
+            slide.step(dt.min(1. / 30.));
+            window.request_animation_frame();
+        } else {
+            slide.jump(slide.target);
+        }
+        slide.value
     }
 }
 
@@ -871,27 +963,37 @@ impl Render for RootView {
             .unwrap_or_default();
 
         let mut inner = window.viewport_size();
+        let mut offset = water::no_offset();
         if let Some(tiling) = client_tiling {
             if !tiling.left {
                 inner.width -= WINDOW_SHADOW_INSET;
+                offset.x = WINDOW_SHADOW_INSET;
             }
             if !tiling.right {
                 inner.width -= WINDOW_SHADOW_INSET;
             }
             if !tiling.top {
                 inner.height -= WINDOW_SHADOW_INSET;
+                offset.y = WINDOW_SHADOW_INSET;
             }
             if !tiling.bottom {
                 inner.height -= WINDOW_SHADOW_INSET;
             }
         }
         let inner_size = (f32::from(inner.width).max(1.), f32::from(inner.height).max(1.));
+        let slide = self.slide_sidebar(sidebar_open, window, cx);
+        let sliding = !self.sidebar_slide.settled(0.001);
+        self.tide = self.begin_water(inner_size, offset, window, cx).map(|tide| Tide {
+            // The digits ride along with the page instead of trailing behind it.
+            live: tide.live || sliding,
+            ..tide
+        });
 
         let title = self.page_title(cx);
         let background = self.background(corners, inner_size, cx);
         let shades = self.shades(corners, cx);
         let titlebar = self
-            .titlebar(title, sidebar_open, window, cx)
+            .titlebar(title, sidebar_open, slide, window, cx)
             .into_any_element();
         let body: AnyElement = match page {
             Page::Timer => timer_page::render(self, window, cx),
@@ -900,9 +1002,21 @@ impl Render for RootView {
             Page::Wrapped => wrapped_page::render(self, window, cx),
             Page::Settings(section) => settings_page::render(self, section, window, cx),
         };
-        let sidebar =
-            sidebar_open.then(|| sidebar::render(self, corners.tl, corners.bl, window, cx));
+        let sidebar = (slide > 0.005).then(|| {
+            let hidden = sidebar_width() * (1. - slide);
+            div()
+                .flex()
+                .flex_none()
+                .h_full()
+                .ml(-hidden)
+                .child(sidebar::render(self, corners.tl, corners.bl, window, cx))
+        });
+        let tide = self.tide.clone();
         let error_toast = self.error_toast(cx);
+        let gauge = match page {
+            Page::Timer => timer_page::side_gauge(self, inner_size.1, window, cx),
+            _ => None,
+        };
 
         let theme = Theme::get(cx).clone();
         let liquid = theme.liquid();
@@ -962,12 +1076,18 @@ impl Render for RootView {
                     .when(sidebar_open && !liquid, |d| {
                         d.border_l_1().border_color(theme.border)
                     })
+                    .when(page == Page::Timer, |d| {
+                        d.children(tide.as_ref().map(Tide::pointer))
+                    })
+                    .children(gauge)
                     .child(titlebar)
                     .child(div().flex().flex_col().flex_1().min_h_0().child(body)),
             )
             .children(error_toast)
             .children(window_outline)
-            // Painted last: hides glass views nothing placed this frame.
+            // Painted last: hides glass views nothing placed this frame, and
+            // passes the frame on to the water.
+            .children(tide.as_ref().map(Tide::commit))
             .child(
                 canvas(|_, _, _| {}, |_, _, window, _| native::glass_end(window))
                     .absolute()

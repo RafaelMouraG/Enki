@@ -20,14 +20,19 @@ fn shoulder(c: vec3f) -> vec3f {
 @fragment
 fn present(in: Screen) -> @location(0) vec4f {
     let uv = in.p / f.view.xy;
-    let sharp = textureSampleLevel(scene, clamped, uv, 0.0).rgb;
-    let soft = textureSampleLevel(blurred, clamped, uv, 0.0).rgb;
     let calm = f.state.y;
-    var c = mix(sharp, soft, max(calm * 0.94, 0.035 * (1.0 - f.state.w)));
+    let both = mix(
+        textureSampleLevel(scene, clamped, uv, 0.0),
+        textureSampleLevel(blurred, clamped, uv, 0.0),
+        max(calm * 0.94, 0.035 * (1.0 - f.state.w)),
+    );
+    var c = both.rgb;
+    let alpha = max(both.a, calm * 0.55);
+    // Other pages have text all over: keep the colors, lose the contrast.
     let quiet = mix(f.scrim.rgb, f.air_low.rgb, 0.5);
-    c = mix(c, mix(quiet, c, 0.62), calm);
+    c = mix(c, mix(quiet, c, mix(0.40, 0.46, f.state.w)), calm);
     c = encode(shoulder(c));
     let grain = hash21(in.clip.xy + fract(f.view.w) * 61.0) - 0.5;
     c += grain * mix(1.6, 1.2, f.state.w) / 255.0;
-    return vec4f(c, 1.0);
+    return vec4f(c * alpha, alpha);
 }

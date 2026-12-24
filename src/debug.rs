@@ -32,7 +32,7 @@ use crate::{
 /// rest accent=<hex> light image=<path> dim settle calm pointer nodigits`.
 pub fn render_scene() -> bool {
     use crate::scene::{
-        gpu::{Gpu, Offscreen, Renderer},
+        gpu::{Backdrop, Gpu, Offscreen, Renderer},
         sim::Simulation,
         Clock, ClockState, DigitsBox, Look, SceneEvent, SceneInput,
     };
@@ -125,11 +125,14 @@ pub fn render_scene() -> bool {
                 Err(err) => eprintln!("enki debug: {path}: {err}"),
             }
         }
-        renderer.set_backdrop(
-            image
-                .as_ref()
-                .map(|i| (i.as_raw().as_slice(), i.width(), i.height())),
-        );
+        renderer.set_backdrop(match &image {
+            Some(i) => Backdrop::Image {
+                bgra: i.as_raw(),
+                width: i.width(),
+                height: i.height(),
+            },
+            None => Backdrop::Plain,
+        });
         let mut sim = Simulation::new(input);
         let frames = (settle * 60.) as u32;
         for frame in 0..frames {
@@ -333,6 +336,9 @@ async fn run(command: &str, pointer: &mut Point<Pixels>, cx: &mut AsyncApp) {
 }
 
 fn shoot(window: &Window, path: &str) {
+    if !native::window_visible(window) {
+        eprintln!("enki debug: the window is covered, so {path} is out of date");
+    }
     match native::capture_window(window) {
         Some(image) => match image.save(Path::new(path)) {
             Ok(()) => eprintln!("enki debug: {}x{} {path}", image.width(), image.height()),

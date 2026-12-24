@@ -19,6 +19,9 @@ fn caustic(p: vec2f) -> vec3f {
 // ---- The wall ---------------------------------------------------------------
 
 fn wall(p: vec2f, blur: f32) -> vec3f {
+    if (f.backdrop_info.x > 1.5) {
+        return f.scrim.rgb;
+    }
     if (f.backdrop_info.x > 0.5) {
         let uv = p / f.view.xy * f.backdrop.xy + f.backdrop.zw;
         let image = textureSampleLevel(backdrop, clamped, uv, blur + f.backdrop_info.z).rgb;
@@ -297,7 +300,7 @@ fn wet(p: vec2f) -> vec3f {
 
     // The wall, dimmed and tinted by the water in front of it.
     var c = tone * (0.84 + 0.62 * (shafts - 1.0) * exp(-depth / 640.0) * smoothstep(0.0, 60.0, depth));
-    if (f.backdrop_info.x > 0.5) {
+    if (f.backdrop_info.x > 0.5 && f.backdrop_info.x < 1.5) {
         let image = wall(seen, 0.6);
         let through = exp(-(1.0 - f.shallow.rgb) * (0.7 + depth / 260.0));
         c = c * 0.62 + image * through * 1.25;
@@ -395,7 +398,20 @@ fn tank(in: Screen) -> @location(0) vec4f {
     }
     c += f.glow.rgb * f.shallow.rgb * f.state.z * 0.35 * exp(-abs(front) / 160.0);
     c = with_float(p, c);
-    return vec4f(c, 1.0);
+    return vec4f(c, opacity(p, c, upper));
+}
+
+// How much of what's under the scene it hides. Only a see-through wall lets
+// anything by: a little through the water, almost everything above it.
+fn opacity(p: vec2f, c: vec3f, upper: f32) -> f32 {
+    if (f.backdrop_info.x < 1.5) {
+        return 1.0;
+    }
+    let water = smoothstep(upper - 1.0, upper + 1.0, p.y) * mix(0.80, 0.94, f.state.x);
+    let ink = coverage(digits(p)) * f.digits.w;
+    let shade = 0.30 * f.digits.w * (1.0 - smoothstep(-8.0, 30.0, digits(p - vec2f(3.0, 9.0))));
+    let lit = clamp(luma(abs(c - f.scrim.rgb)) * 1.6, 0.0, 0.9);
+    return max(max(water, ink), max(shade, max(lit, f.backdrop_info.y)));
 }
 
 // The float that marks the level on the scale: a bead half out of the water

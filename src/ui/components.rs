@@ -17,7 +17,7 @@ use gpui::{
 use crate::{
     assets::Icon,
     native::{self, GlassStyle, Haptic},
-    theme::{mix_hsla, radius, with_alpha, Theme},
+    theme::{display_font, mix_hsla, radius, with_alpha, Theme},
 };
 
 /// Smooth cubic deceleration for color, sheen and shadow transitions.
@@ -787,11 +787,6 @@ pub fn toggle(
     } else {
         theme.surface_active
     };
-    let knob = if on || theme.is_dark {
-        gpui::white()
-    } else {
-        theme.control
-    };
     div()
         .id(id)
         .flex()
@@ -813,7 +808,7 @@ pub fn toggle(
             div()
                 .size(px(16.))
                 .rounded_full()
-                .bg(knob)
+                .bg(gpui::white())
                 .shadow(vec![gpui::BoxShadow {
                     color: with_alpha(gpui::black(), 0.25),
                     offset: gpui::point(px(0.), px(1.)),
@@ -1091,8 +1086,8 @@ pub fn keycap(theme: &Theme, key: impl Into<SharedString>) -> Div {
 
 pub fn page_title(theme: &Theme, title: impl Into<SharedString>) -> Div {
     div()
-        .text_size(px(24.))
-        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(px(27.))
+        .font(display_font())
         .text_color(theme.text)
         .child(title.into())
 }

@@ -458,7 +458,7 @@ fn dropdown<T: Copy + PartialEq + 'static>(
                         .min_w(px(200.))
                         .p(px(4.))
                         .rounded(radius::MD)
-                        .bg(theme.control)
+                        .bg(theme.popover)
                         .border_1()
                         .border_color(theme.border_strong)
                         .shadow(theme.popover_shadow())

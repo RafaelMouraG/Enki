@@ -219,6 +219,9 @@ fn main() {
     let app = Application::new().with_assets(Assets);
     app.on_reopen(show_main_window);
     app.run(|cx: &mut App| {
+        if let Err(err) = cx.text_system().add_fonts(vec![scene::glyphs::MEDIUM.into()]) {
+            log::warn!("display font: {err:#}");
+        }
         cx.set_global(Windows::default());
         ui::text_input::bind_keys(cx);
         actions::register(cx);

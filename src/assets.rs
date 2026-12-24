@@ -44,6 +44,8 @@ icons! {
     ChevronUp => "chevron-up",
     Clock => "clock",
     Coffee => "coffee",
+    Drop => "drop",
+    DropFill => "drop-fill",
     Expand => "expand",
     Flame => "flame",
     Image => "image",

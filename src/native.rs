@@ -3,10 +3,11 @@
 //! and hardware-accelerated looping video via AVFoundation).
 //!
 //! Glass works by stacking native views *under* GPUI's (transparent) Metal
-//! view: a backdrop (window color, wallpaper, dim) at the bottom, then one
-//! `NSGlassEffectView` per glass surface, positioned every frame from the
-//! bounds GPUI laid out. GPUI keeps drawing all the content on top.
-//! Elsewhere these calls are no-ops and the UI falls back to drawn glass.
+//! view: a backdrop (window color, wallpaper, dim) at the bottom, then the
+//! layer the water scene draws into, then one `NSGlassEffectView` per glass
+//! surface, positioned every frame from the bounds GPUI laid out. GPUI keeps
+//! drawing all the content on top. Elsewhere these calls are no-ops and the UI
+//! falls back to drawn glass.
 
 use std::{path::Path, sync::Arc};
 
@@ -47,6 +48,19 @@ pub struct Backdrop<'a> {
     pub media: Option<BackdropMedia<'a>>,
     /// Drawn over the wallpaper; alpha is the amount.
     pub dim: Hsla,
+    /// Adds a layer for the water scene, with this corner radius.
+    pub scene: Option<Pixels>,
+}
+
+/// A `CAMetalLayer` for another thread to draw into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SceneLayer(usize);
+
+impl SceneLayer {
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn as_ptr(self) -> *mut std::ffi::c_void {
+        self.0 as *mut _
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -79,6 +93,10 @@ mod fallback {
 
     pub fn glass_cleanup(_: &Window) {}
 
+    pub fn scene_layer(_: &Window) -> Option<SceneLayer> {
+        None
+    }
+
     #[cfg(debug_assertions)]
     pub fn capture_window(_: &Window) -> Option<image::RgbaImage> {
         None
@@ -86,6 +104,11 @@ mod fallback {
 
     #[cfg(debug_assertions)]
     pub fn park_window(_: &Window) {}
+
+    #[cfg(debug_assertions)]
+    pub fn window_visible(_: &Window) -> bool {
+        true
+    }
 
     #[cfg(debug_assertions)]
     pub fn pointer_target(_: &Window) -> Option<usize> {
@@ -453,12 +476,29 @@ mod mac {
             let frame: CGRect = msg_send![ns_window, frame];
             let area: CGRect = msg_send![screen, frame];
             let to = CGRect {
-                x: area.x + area.w - 6.,
+                x: area.x + area.w - 2.,
                 ..frame
             };
+            // Nothing may cover the sliver left on screen, in any space, or macOS
+            // stops drawing the window: floating, all spaces, over full screen
+            // (which only accessory apps may do).
+            let app: Id = msg_send![class!(NSApplication), sharedApplication];
+            let _: BOOL = msg_send![app, setActivationPolicy: 1isize];
+            let _: () = msg_send![ns_window, setLevel: 3isize];
+            let _: () = msg_send![ns_window, setCollectionBehavior: 1usize | (1 << 8)];
             let _: () = msg_send![ns_window, setFrame: to display: YES];
             let _: () = msg_send![ns_window, orderFrontRegardless];
         }
+    }
+
+    /// Whether any part of the window is on screen; hidden ones aren't redrawn.
+    #[cfg(debug_assertions)]
+    pub fn window_visible(window: &Window) -> bool {
+        gpui_view(window).is_some_and(|gpui| unsafe {
+            let ns_window: Id = msg_send![gpui, window];
+            let state: usize = msg_send![ns_window, occlusionState];
+            state & NS_WINDOW_OCCLUSION_VISIBLE != 0
+        })
     }
 
     #[cfg(debug_assertions)]
@@ -533,6 +573,12 @@ mod mac {
         blur_sigma: f32,
     }
 
+    struct SceneView {
+        view: Id,
+        layer: Id,
+        scale: f32,
+    }
+
     struct Surface {
         view: Id,
         frame: CGRect,
@@ -547,6 +593,7 @@ mod mac {
         animated: Option<AnimatedBackdrop>,
         video: Option<VideoBackdrop>,
         dim_view: Option<Id>,
+        scene: Option<SceneView>,
         color: Option<Hsla>,
         dim: Option<Hsla>,
         media_key: Option<MediaKey>,
@@ -563,6 +610,7 @@ mod mac {
                 animated: None,
                 video: None,
                 dim_view: None,
+                scene: None,
                 color: None,
                 dim: None,
                 media_key: None,
@@ -800,11 +848,12 @@ mod mac {
                 }
             }
             let media_changed = if let Some(backdrop) = backdrop {
-                unsafe { sync_backdrop(host, gpui, &backdrop) }
+                unsafe { sync_backdrop(host, gpui, &backdrop, window.scale_factor()) }
             } else {
                 let had_anim = host.animated.is_some();
                 unsafe {
                     teardown_media(host);
+                    teardown_scene(host);
                     if let Some(view) = host.color_view.take() {
                         remove(view);
                     }
@@ -816,8 +865,62 @@ mod mac {
         });
     }
 
+    unsafe fn teardown_scene(host: &mut Host) {
+        if let Some(scene) = host.scene.take() {
+            // Whoever draws into the layer holds on to it for as long as needed.
+            remove(scene.view);
+            let _: () = msg_send![scene.layer, release];
+        }
+    }
+
+    unsafe fn install_scene(gpui: Id, corner: Pixels) -> SceneView {
+        let parent: Id = msg_send![gpui, superview];
+        let frame = bounds_of(parent);
+        let layer: Id = msg_send![class!(CAMetalLayer), layer];
+        let _: Id = msg_send![layer, retain];
+        let _: () = msg_send![layer, setFrame: frame];
+        // While resizing, the last frame stays put instead of stretching.
+        let _: () = msg_send![layer, setContentsGravity: nsstring("topLeft")];
+        // Follow the view at once; layers animate these by default.
+        let null: Id = msg_send![class!(NSNull), null];
+        let actions: Id = msg_send![class!(NSMutableDictionary), dictionary];
+        for key in ["bounds", "position", "contents", "contentsScale"] {
+            let _: () = msg_send![actions, setObject: null forKey: nsstring(key)];
+        }
+        let _: () = msg_send![layer, setActions: actions];
+        let corner = f32::from(corner) as f64;
+        if corner > 0. {
+            let _: () = msg_send![layer, setCornerRadius: corner];
+            let _: () = msg_send![layer, setCornerCurve: nsstring("continuous")];
+            let _: () = msg_send![layer, setMasksToBounds: YES];
+        }
+
+        let view: Id = msg_send![class!(NSView), alloc];
+        let view: Id = msg_send![view, initWithFrame: frame];
+        let _: () =
+            msg_send![view, setAutoresizingMask: NS_VIEW_WIDTH_SIZABLE | NS_VIEW_HEIGHT_SIZABLE];
+        // `setLayer:` first makes AppKit host this layer instead of its own.
+        let _: () = msg_send![view, setLayer: layer];
+        let _: () = msg_send![view, setWantsLayer: YES];
+        SceneView {
+            view,
+            layer,
+            scale: 0.,
+        }
+    }
+
+    /// The layer asked for by [`Backdrop::scene`], once the frame has begun.
+    pub fn scene_layer(window: &Window) -> Option<SceneLayer> {
+        let gpui = gpui_view(window)?;
+        HOSTS.with_borrow(|hosts| {
+            let scene = hosts.get(&(gpui as usize))?.scene.as_ref()?;
+            Some(SceneLayer(scene.layer as usize))
+        })
+    }
+
     unsafe fn teardown(mut host: Host) {
         teardown_media(&mut host);
+        teardown_scene(&mut host);
         if let Some(view) = host.color_view.take() {
             remove(view);
         }
@@ -826,7 +929,7 @@ mod mac {
         }
     }
 
-    unsafe fn sync_backdrop(host: &mut Host, gpui: Id, backdrop: &Backdrop) -> bool {
+    unsafe fn sync_backdrop(host: &mut Host, gpui: Id, backdrop: &Backdrop, scale: f32) -> bool {
         let color_view = *host.color_view.get_or_insert_with(|| fill_view(gpui));
         if host.color != Some(backdrop.color) {
             set_layer_color(color_view, backdrop.color);
@@ -855,11 +958,6 @@ mod mac {
                 None => {}
             }
             host.media_key = desired_key;
-            // Glass views must stay above the new backdrop layers.
-            for surface in host.surfaces.values() {
-                let parent: Id = msg_send![gpui, superview];
-                let _: () = msg_send![parent, addSubview: surface.view positioned: NS_WINDOW_BELOW relativeTo: gpui];
-            }
         } else if let (Some(BackdropMedia::Video { blur_sigma, .. }), Some(video)) =
             (&backdrop.media, host.video.as_mut())
         {
@@ -872,6 +970,30 @@ mod mac {
             if host.dim != Some(backdrop.dim) {
                 set_layer_color(dim_view, backdrop.dim);
                 host.dim = Some(backdrop.dim);
+            }
+        }
+
+        let had_scene = host.scene.is_some();
+        match backdrop.scene {
+            Some(corner) => {
+                let scene = host
+                    .scene
+                    .get_or_insert_with(|| install_scene(gpui, corner));
+                if scene.scale != scale {
+                    let _: () = msg_send![scene.layer, setContentsScale: scale as f64];
+                    scene.scale = scale;
+                }
+            }
+            None => teardown_scene(host),
+        }
+        if media_changed || host.scene.is_some() != had_scene {
+            // New views land right under GPUI's; put the scene and the glass
+            // back above them, in that order.
+            let parent: Id = msg_send![gpui, superview];
+            let scene = host.scene.iter().map(|scene| scene.view);
+            for view in scene.chain(host.surfaces.values().map(|surface| surface.view)) {
+                let _: () =
+                    msg_send![parent, addSubview: view positioned: NS_WINDOW_BELOW relativeTo: gpui];
             }
         }
         media_changed

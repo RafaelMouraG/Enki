@@ -140,6 +140,19 @@ struct Targets {
     present_bind: wgpu::BindGroup,
 }
 
+/// What the wall shows.
+pub enum Backdrop<'a> {
+    Plain,
+    /// Tightly packed BGRA.
+    Image {
+        bgra: &'a [u8],
+        width: u32,
+        height: u32,
+    },
+    /// Nothing: whatever is under the scene shows through.
+    SeeThrough,
+}
+
 struct BackdropTexture {
     texture: wgpu::Texture,
     size: (u32, u32),
@@ -161,6 +174,7 @@ pub struct Renderer {
     two_textures: wgpu::BindGroupLayout,
     base_bind: wgpu::BindGroup,
     backdrop: Option<BackdropTexture>,
+    see_through: bool,
     /// A 1x1 stand-in while there's no background image.
     blank: wgpu::TextureView,
     caustics: wgpu::RenderPipeline,
@@ -415,6 +429,7 @@ impl Renderer {
             two_textures,
             base_bind,
             backdrop: None,
+            see_through: false,
             blank,
             caustics,
             beams,
@@ -429,9 +444,18 @@ impl Renderer {
         }
     }
 
-    /// Shows a background image: tightly packed BGRA, `None` for the plain wall.
-    pub fn set_backdrop(&mut self, image: Option<(&[u8], u32, u32)>) {
-        let Some((pixels, width, height)) = image else {
+    pub fn see_through(&self) -> bool {
+        self.see_through
+    }
+
+    pub fn set_backdrop(&mut self, backdrop: Backdrop) {
+        self.see_through = matches!(backdrop, Backdrop::SeeThrough);
+        let Backdrop::Image {
+            bgra: pixels,
+            width,
+            height,
+        } = backdrop
+        else {
             self.backdrop = None;
             self.rebind();
             return;
@@ -632,7 +656,11 @@ impl Renderer {
             state: [sim.frost.value, sim.calm.value, sim.flash, look.light],
             backdrop: cover,
             backdrop_info: [
-                f32::from(self.backdrop.is_some()),
+                match (self.see_through, &self.backdrop) {
+                    (true, _) => 2.0,
+                    (false, Some(_)) => 1.0,
+                    (false, None) => 0.0,
+                },
                 look.dim,
                 0.0,
                 0.42,

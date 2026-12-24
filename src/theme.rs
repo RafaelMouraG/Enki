@@ -10,6 +10,8 @@ use crate::settings::{ColorScheme, Glass, Settings};
 pub struct Theme {
     pub is_dark: bool,
     pub reduce_motion: bool,
+    /// The water scene is behind everything and draws the clock.
+    pub scene: bool,
     /// Glass surfaces are real macOS Liquid Glass views under GPUI's content.
     pub native_glass: bool,
     /// Native macOS view draws the backdrop (Liquid Glass or native video player).
@@ -24,6 +26,8 @@ pub struct Theme {
     pub surface_active: Hsla,
     pub control: Hsla,
     pub control_hover: Hsla,
+    /// Menus: always opaque, whatever is behind them.
+    pub popover: Hsla,
     pub border: Hsla,
     pub border_strong: Hsla,
 
@@ -61,6 +65,8 @@ pub struct Theme {
 impl Global for Theme {}
 
 pub const UI_FONT: &str = ".SystemUIFont";
+/// The clock's own typeface, for headings and large numbers.
+pub const DISPLAY_FONT: &str = "Rounded Mplus 1c";
 
 pub mod radius {
     use gpui::{px, Pixels};
@@ -79,6 +85,7 @@ impl Theme {
         system_dark: bool,
         wallpaper_tint: Option<Rgba>,
         has_native_video: bool,
+        scene: bool,
     ) -> Self {
         let is_dark = match settings.color_scheme {
             ColorScheme::System => system_dark,
@@ -86,11 +93,16 @@ impl Theme {
             ColorScheme::Dark => true,
         };
         let native_glass = settings.glass == Glass::Liquid && crate::native::glass_supported();
-        let native_backdrop = native_glass || has_native_video;
+        let native_backdrop =
+            native_glass || has_native_video || (scene && crate::scene::has_own_layer());
         let drawn_glass = settings.glass == Glass::Liquid && !native_glass;
         // Drawn glass only reads as glass over an image; on a flat color it's just a panel.
-        let translucent =
-            native_glass || (settings.glass != Glass::Solid && wallpaper_tint.is_some());
+        let translucent = native_glass
+            || (settings.glass != Glass::Solid && (wallpaper_tint.is_some() || scene));
+        // Over water or an image, secondary text and lines are see-through too, so
+        // they keep the same contrast wherever they land.
+        let over_image = translucent || scene;
+        let ink = |alpha: f32| with_alpha(rgb(if is_dark { 0xffffff } else { 0x0b1016 }).into(), alpha);
 
         let accent_rgb = match (settings.match_wallpaper, wallpaper_tint) {
             (true, Some(tint)) => accent_from_wallpaper(tint, is_dark),
@@ -113,6 +125,14 @@ impl Theme {
             0.0
         };
         let t = |hex: u32| -> Hsla { mix(rgb(hex), tint, tint_amount).into() };
+        let panel = |hex: u32, alpha: f32| if translucent { ink(alpha) } else { t(hex) };
+        let quiet = |hex: u32, alpha: f32| {
+            if over_image {
+                ink(alpha)
+            } else {
+                rgb(hex).into()
+            }
+        };
 
         let accent: Hsla = accent_rgb.into();
 
@@ -125,22 +145,23 @@ impl Theme {
             Theme {
                 is_dark,
                 reduce_motion: settings.reduce_motion,
+                scene,
                 native_glass,
                 native_backdrop,
                 drawn_glass,
                 window_bg: t(0x14181d),
                 sidebar_bg: with_alpha(t(0x1a1e23), sidebar_alpha),
                 surface: t(0x1c2126),
-                surface_hover: t(0x23282e),
-                surface_active: t(0x2a2f35),
-                control: t(0x242a30),
-                control_hover: t(0x2d333a),
-                border: t(0x272c32),
-                border_strong: t(0x353b42),
-                text: rgb(0xe9ecef).into(),
-                text_muted: rgb(0xa0a7af).into(),
-                // Glass is brighter than the flat background.
-                text_faint: rgb(if native_glass { 0x8a9199 } else { 0x6c737b }).into(),
+                surface_hover: panel(0x23282e, 0.07),
+                surface_active: panel(0x2a2f35, 0.13),
+                control: panel(0x242a30, 0.09),
+                control_hover: panel(0x2d333a, 0.16),
+                popover: t(0x242a30),
+                border: panel(0x272c32, 0.09),
+                border_strong: panel(0x353b42, 0.22),
+                text: rgb(if over_image { 0xf4f6f8 } else { 0xe9ecef }).into(),
+                text_muted: quiet(0xa0a7af, 0.76),
+                text_faint: quiet(0x6c737b, 0.58),
                 accent,
                 accent_soft: with_alpha(accent, 0.16),
                 accent_text: lighten(accent, 0.08),
@@ -171,21 +192,31 @@ impl Theme {
             Theme {
                 is_dark,
                 reduce_motion: settings.reduce_motion,
+                scene,
                 native_glass,
                 native_backdrop,
                 drawn_glass,
                 window_bg: t(0xffffff),
                 sidebar_bg: with_alpha(t(0xf3f4f6), sidebar_alpha),
                 surface: t(0xf6f7f9),
-                surface_hover: t(0xeef0f3),
-                surface_active: t(0xe7eaee),
-                control: t(0xffffff),
-                control_hover: t(0xf1f3f5),
-                border: t(0xe3e6ea),
-                border_strong: t(0xd2d7dd),
+                surface_hover: panel(0xeef0f3, 0.05),
+                surface_active: panel(0xe7eaee, 0.09),
+                control: if translucent {
+                    with_alpha(rgb(0xffffff).into(), 0.6)
+                } else {
+                    t(0xffffff)
+                },
+                control_hover: if translucent {
+                    with_alpha(rgb(0xffffff).into(), 0.9)
+                } else {
+                    t(0xf1f3f5)
+                },
+                popover: t(0xffffff),
+                border: panel(0xe3e6ea, 0.09),
+                border_strong: panel(0xd2d7dd, 0.2),
                 text: rgb(0x15181c).into(),
-                text_muted: rgb(0x5f6670).into(),
-                text_faint: rgb(if native_glass { 0x80878f } else { 0x99a0a8 }).into(),
+                text_muted: quiet(0x5f6670, 0.7),
+                text_faint: quiet(0x99a0a8, 0.55),
                 accent,
                 accent_soft: with_alpha(accent, 0.14),
                 accent_text,
@@ -265,6 +296,14 @@ pub fn clock_font(weight: FontWeight) -> Font {
 
 pub fn tabular_font() -> Font {
     clock_font(FontWeight::MEDIUM)
+}
+
+/// Headings and big numbers.
+pub fn display_font() -> Font {
+    Font {
+        family: DISPLAY_FONT.into(),
+        ..clock_font(FontWeight::MEDIUM)
+    }
 }
 
 pub fn with_alpha(mut color: Hsla, alpha: f32) -> Hsla {

@@ -1,4 +1,5 @@
-//! The main screen: phase switcher, ring, controls and the music player.
+//! The main screen: phase switcher, clock, controls and the music player. The
+//! clock is part of the water scene; without it, it's a ring.
 
 use std::time::{Duration, Instant};
 
@@ -10,16 +11,19 @@ use gpui::{
 use crate::{
     assets::Icon,
     native::{self, Haptic},
-    theme::{clock_font, mix_hsla, with_alpha, Theme},
+    scene::{clock_width, Tank},
+    theme::{clock_font, mix_hsla, tabular_font, with_alpha, Theme},
     timer::Phase,
     ui::{
         components::{
             ease_out_cubic, glass, glass_shadow, glass_styled, hover_track, icon, icon_sized,
             liquid_highlights, segmented, ClickHandler, SegmentOption, StyledExt as _,
         },
-        content_viewport, format_minutes, on_model, page_padding_x, player,
+        content_viewport,
+        drops::drops,
+        format_minutes, gauge, on_model, page_padding_x, player,
         ring::{mini_ring, ring},
-        root::RootView,
+        root::{RootView, TITLEBAR_HEIGHT},
     },
 };
 
@@ -49,6 +53,8 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
         streak,
         goal,
         sidebar_open,
+        cycle,
+        ends_in,
     ) = {
         let enki = model.read(cx);
         let timer = &enki.timer;
@@ -69,8 +75,11 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
             enki.stats.streak,
             enki.settings.daily_goal.max(1),
             enki.settings.sidebar_open,
+            (timer.cycle_position(), timer.cycle_length()),
+            timer.remaining(now),
         )
     };
+    let tide = view.tide.clone();
     let (avail_w, avail_h) = content_viewport(window, sidebar_open);
     let pad_x = page_padding_x(avail_w);
     let ring_size = if avail_h < 600. || avail_w < 440. {
@@ -108,56 +117,128 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
         }
     };
 
-    let clock = div()
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap(px(6.))
-        .child(
-            div()
-                .text_size(px(clock_font_size))
-                .line_height(px(clock_line_height))
-                .font(clock_font(FontWeight::LIGHT))
-                .text_color(theme.text)
-                .child(clock_text),
-        )
-        .child(
-            div()
-                .text_size(px(14.))
-                .text_color(if is_paused {
-                    theme.text_faint
-                } else {
-                    theme.text_muted
+    let clock_block: AnyElement = match &tide {
+        Some(tide) => {
+            // The scene draws the digits; this only keeps their place.
+            let long = clock_text.matches(':').count() > 1;
+            let cap = (avail_w * 0.185).min(avail_h * 0.235).clamp(60., 230.)
+                * if long { 0.68 } else { 1. };
+            let width = clock_width(&clock_text) * cap;
+            let done = cycle.0 as f32 - if phase == Phase::Focus { 1. } else { 0. };
+            let poured = if phase == Phase::Focus { progress } else { 0. };
+            let status = div()
+                .relative()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(9.))
+                .h(px(32.))
+                .px(px(13.))
+                .rounded_full()
+                .map(|d| {
+                    if liquid {
+                        d.child(glass_styled("timer-status", px(16.), true, theme))
+                    } else {
+                        d.bg(with_alpha(theme.surface, 0.8))
+                    }
                 })
-                .child(status),
-        );
+                .when(cycle.1 <= 8, |d| {
+                    d.child(drops(cycle.1, done + poured, 14., color, theme))
+                })
+                .child(
+                    div()
+                        .relative()
+                        .text_size(px(13.))
+                        .font(tabular_font())
+                        .text_color(theme.text)
+                        .child(status),
+                )
+                .when(is_running, |d| {
+                    d.child(
+                        div()
+                            .relative()
+                            .text_size(px(13.))
+                            .font(tabular_font())
+                            .text_color(theme.text_muted)
+                            .child(format!("até {}", ends_at(ends_in))),
+                    )
+                });
+            // Low enough that the usual lengths have water at the digits' feet.
+            let used = 2. * 12. + 36. + cap * 1.16 + 14. + 32. + 104. + 34. + 52.
+                + 3. * main_gap
+                + if now_playing.is_some() { 68. } else { 0. };
+            let window_h = avail_h + TITLEBAR_HEIGHT;
+            let wish = window_h * 0.44 - cap * 0.58 - TITLEBAR_HEIGHT - 12. - 36. - main_gap;
+            let drop_by = wish.min(avail_h - used).max(0.);
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .items_center()
+                .gap(px(14.))
+                .pt(px(drop_by))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(width))
+                        .h(px(cap * 1.16))
+                        .child(tide.digits(cap)),
+                )
+                .child(status)
+                .into_any_element()
+        }
+        None => {
+            let clock = div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .text_size(px(clock_font_size))
+                        .line_height(px(clock_line_height))
+                        .font(clock_font(FontWeight::LIGHT))
+                        .text_color(theme.text)
+                        .child(clock_text),
+                )
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .text_color(if is_paused {
+                            theme.text_faint
+                        } else {
+                            theme.text_muted
+                        })
+                        .child(status),
+                );
+            let ring_block = div()
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(ring_size))
+                .child(div().absolute().inset_0().child(ring(
+                    progress,
+                    px(ring_size),
+                    px(7.),
+                    theme.ring_track,
+                    color,
+                )))
+                .child(clock);
 
-    let ring_block = div()
-        .relative()
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(ring_size))
-        .child(div().absolute().inset_0().child(ring(
-            progress,
-            px(ring_size),
-            px(7.),
-            theme.ring_track,
-            color,
-        )))
-        .child(clock);
-
-    // Fade/scale in when the phase changes; keyed by phase so it replays.
-    let ring_block: AnyElement = if reduce_motion {
-        ring_block.into_any_element()
-    } else {
-        ring_block
-            .with_animation(
-                SharedString::from(format!("ring-{}", phase.key())),
-                Animation::new(Duration::from_millis(380)).with_easing(ease_in_out),
-                |el, t| el.opacity(0.35 + 0.65 * t),
-            )
-            .into_any_element()
+            // Fade/scale in when the phase changes; keyed by phase so it replays.
+            if reduce_motion {
+                ring_block.into_any_element()
+            } else {
+                ring_block
+                    .with_animation(
+                        SharedString::from(format!("ring-{}", phase.key())),
+                        Animation::new(Duration::from_millis(380)).with_easing(ease_in_out),
+                        |el, t| el.opacity(0.35 + 0.65 * t),
+                    )
+                    .into_any_element()
+            }
+        }
     };
 
     let mut round = |id: &'static str,
@@ -622,16 +703,43 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
                 .flex()
                 .flex_col()
                 .items_center()
-                .justify_center()
+                .when(tide.is_none(), |d| d.justify_center())
                 .flex_1()
                 .w_full()
                 .gap(px(main_gap))
                 .py(px(12.))
                 .child(phase_bar)
-                .child(ring_block)
+                .child(clock_block)
                 .child(controls_block)
                 .child(below),
         )
         .child(status_bar)
         .into_any_element()
+}
+
+/// The scale on the right edge of the window, next to the page.
+pub fn side_gauge(
+    view: &RootView,
+    height: f32,
+    window: &mut Window,
+    cx: &mut Context<RootView>,
+) -> Option<AnyElement> {
+    let tide = view.tide.clone()?;
+    let theme = Theme::get(cx).clone();
+    let (sidebar_open, adjustable) = {
+        let enki = view.model.read(cx);
+        let ready = enki.timer.is_idle() && enki.timer.phase() == Phase::Focus;
+        (enki.settings.sidebar_open, ready)
+    };
+    let (avail_w, avail_h) = content_viewport(window, sidebar_open);
+    (avail_w >= 460. && avail_h >= 400.).then(|| {
+        let tank = Tank::for_height(height);
+        gauge::gauge(&tide, tank, adjustable, &view.model, &theme, window, cx)
+    })
+}
+
+/// The wall-clock time a countdown reaches zero.
+fn ends_at(remaining: Duration) -> String {
+    let end = chrono::Local::now() + remaining;
+    end.format("%H:%M").to_string()
 }

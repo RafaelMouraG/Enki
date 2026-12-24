@@ -9,7 +9,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::timer::Durations;
+use crate::{scene::Quality, timer::Durations};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -164,6 +164,9 @@ pub struct Settings {
     pub background_dim: u8,
     pub reduce_motion: bool,
     pub sidebar_open: bool,
+    /// Shows the timer as a tank of water; off brings back the ring.
+    pub water: bool,
+    pub water_quality: Quality,
 
     // Timer
     pub focus_minutes: u32,
@@ -198,6 +201,8 @@ impl Default for Settings {
             background_dim: 45,
             reduce_motion: false,
             sidebar_open: true,
+            water: true,
+            water_quality: Quality::High,
             focus_minutes: 25,
             short_break_minutes: 5,
             long_break_minutes: 15,

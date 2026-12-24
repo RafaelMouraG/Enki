@@ -195,11 +195,12 @@ impl ListenTracker {
     }
 }
 
-/// An album cover and its main color.
+/// An album cover, its main color and how light it is (average luminance).
 #[derive(Clone, Debug)]
 pub struct Cover {
     pub path: PathBuf,
     pub tint: Rgba,
+    pub light: f32,
 }
 
 pub struct Enki {
@@ -809,7 +810,8 @@ impl Enki {
         let read = cx.background_executor().spawn(async move {
             let picture = wallpaper::open_image(&path).ok()?;
             let tint = wallpaper::dominant_color(&picture);
-            Some(Cover { path, tint })
+            let light = wallpaper::mean_luminance(&picture);
+            Some(Cover { path, tint, light })
         });
         self.cover_job = Some(cx.spawn(async move |this, cx| {
             let cover = read.await;

@@ -22,7 +22,7 @@ use image::{
     RgbaImage,
 };
 
-use crate::settings::BackgroundEffect;
+use crate::{color::srgb_to_linear, settings::BackgroundEffect};
 
 #[derive(Clone, Debug)]
 pub struct Wallpaper {
@@ -706,6 +706,19 @@ pub fn open_image(path: &Path) -> image::ImageResult<DynamicImage> {
         .decode()
 }
 
+/// How light the image is as a whole, from 0 (black) to 1 (white).
+pub fn mean_luminance(img: &DynamicImage) -> f32 {
+    let small = img.resize_exact(32, 32, FilterType::Triangle).to_rgb8();
+    let sum: f32 = small
+        .pixels()
+        .map(|px| {
+            let [r, g, b] = px.0.map(|c| srgb_to_linear(c as f32 / 255.0));
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        })
+        .sum();
+    sum / small.pixels().len() as f32
+}
+
 /// The most prominent hue of the image. Pixels are bucketed by hue and
 /// weighted towards saturated, mid-brightness ones; the heaviest bucket wins.
 /// Averaging across hues instead would turn red + green + blue into mud.
@@ -813,6 +826,17 @@ mod tests {
         let img = RgbImage::from_pixel(10, 10, Rgb([120, 120, 120]));
         let c = dominant_color(&DynamicImage::ImageRgb8(img));
         assert!((c.r - c.b).abs() < 0.01);
+    }
+
+    #[test]
+    fn mean_luminance_goes_from_black_to_white() {
+        let light = |black_rows: u32| {
+            let img = RgbImage::from_fn(64, 64, |_, y| Rgb([if y < black_rows { 0 } else { 255 }; 3]));
+            mean_luminance(&DynamicImage::ImageRgb8(img))
+        };
+        assert!(light(64) < 0.001);
+        assert!((light(32) - 0.5).abs() < 0.01);
+        assert!(light(0) > 0.999);
     }
 
     #[test]

@@ -50,6 +50,8 @@ const WINDOW_RADIUS: Pixels = px(12.);
 const WINDOW_SHADOW_INSET: Pixels = px(12.);
 /// How much an album cover fades into the wall behind the Wrapped page.
 const COVER_DIM: f32 = 0.42;
+/// In the dark theme, covers lighter than this fade until they're no lighter.
+const COVER_LIGHT: f32 = 0.2;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct WindowCorners {
@@ -828,7 +830,12 @@ impl RootView {
                 // The tank takes on the cover on the poster.
                 Some(cover) if enki.page == Page::Wrapped => {
                     let theme = Theme::get(cx).around(cover.tint);
-                    input.look = Look::new(theme.accent, theme.is_dark, theme.scrim, COVER_DIM);
+                    input.look = Look::new(
+                        theme.accent,
+                        theme.is_dark,
+                        theme.scrim,
+                        cover_dim(cover.light, theme.is_dark),
+                    );
                     Wall::File(cover.path.clone())
                 }
                 _ => enki.scene_wall(),
@@ -1256,9 +1263,31 @@ impl Render for RootView {
     }
 }
 
+/// How much a cover this light fades, for the page to stay readable over it.
+fn cover_dim(light: f32, is_dark: bool) -> f32 {
+    if is_dark && light > COVER_LIGHT {
+        1. - (1. - COVER_DIM) * COVER_LIGHT / light
+    } else {
+        COVER_DIM
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn light_covers_fade_more_in_the_dark_theme() {
+        for light in [0., 0.1, COVER_LIGHT] {
+            assert_eq!(cover_dim(light, true), COVER_DIM);
+        }
+        let darkest = (1. - COVER_DIM) * COVER_LIGHT;
+        for light in [0.3, 0.6, 1.] {
+            let left = (1. - cover_dim(light, true)) * light;
+            assert!((left - darkest).abs() < 1e-6, "{light}: {left}");
+            assert_eq!(cover_dim(light, false), COVER_DIM);
+        }
+    }
 
     #[test]
     fn crop_rect_for_aspect_centers_wide_and_tall_sources() {

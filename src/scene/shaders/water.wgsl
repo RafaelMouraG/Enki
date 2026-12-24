@@ -34,7 +34,9 @@ fn wall(p: vec2f, blur: f32) -> vec3f {
     let lod = blur + f.backdrop_info.z;
     var c: vec3f;
     if (f.backdrop_info.x > 0.5) {
-        let image = textureSampleLevel(backdrop, clamped, at * f.backdrop.xy + f.backdrop.zw, lod).rgb;
+        // Comes into focus as it appears.
+        let soft = lod + 4.0 * sq(1.0 - f.fade.x);
+        let image = textureSampleLevel(backdrop, clamped, at * f.backdrop.xy + f.backdrop.zw, soft).rgb;
         c = mix(image, f.scrim.rgb, f.backdrop_info.y);
     } else {
         c = plaster(p);
@@ -42,7 +44,9 @@ fn wall(p: vec2f, blur: f32) -> vec3f {
     if (f.fade.x < 0.999) {
         var before: vec3f;
         if (f.fade.y > 0.5) {
-            let image = textureSampleLevel(backdrop_before, clamped, at * f.backdrop_was.xy + f.backdrop_was.zw, lod).rgb;
+            // Dissolves on its way out.
+            let soft = lod + 6.0 * smoothstep(0.0, 0.4, f.fade.x);
+            let image = textureSampleLevel(backdrop_before, clamped, at * f.backdrop_was.xy + f.backdrop_was.zw, soft).rgb;
             before = mix(image, f.scrim.rgb, f.backdrop_info.y);
         } else {
             before = plaster(p);

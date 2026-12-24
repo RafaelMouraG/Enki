@@ -96,9 +96,8 @@ impl WaveField {
         }
     }
 
-    /// Largest movement anywhere.
-    #[cfg(test)]
-    fn energy(&self) -> f32 {
+    /// Largest movement anywhere, in px/s.
+    pub fn energy(&self) -> f32 {
         let still = |v: &f32| v.abs();
         let tallest = self.height.iter().map(still).fold(0.0, f32::max);
         let fastest = self.velocity.iter().map(still).fold(0.0, f32::max);

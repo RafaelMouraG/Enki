@@ -412,7 +412,7 @@ fn perform(shared: &Shared, output: Output) -> anyhow::Result<()> {
                 let now = Instant::now();
                 if mailbox.fresh {
                     // Something changed: draw soon, but never faster than usual.
-                    let soon = stepped + interval(&mailbox.input, images);
+                    let soon = stepped + interval(&mailbox.input, sim.lively(), images);
                     due = Some(due.map_or(soon, |at| at.min(soon)));
                 }
                 match due {
@@ -450,7 +450,7 @@ fn perform(shared: &Shared, output: Output) -> anyhow::Result<()> {
         }
         sim.step(dt, now);
 
-        let pace = interval(&input, images);
+        let pace = interval(&input, sim.lively(), images);
         if screen.present(&gpu, &mut renderer, &sim, shared) {
             meter.count(now);
             // Counting from when this frame was due keeps an even rhythm.
@@ -479,15 +479,19 @@ fn next_frame(sim: &Simulation, now: Instant) -> Option<Instant> {
     })
 }
 
-fn interval(input: &SceneInput, images: bool) -> Duration {
-    let used = input.active && input.calm < 0.5;
-    let fps: f32 = match (input.quality, used) {
-        (Quality::High, true) => 60.0,
-        (Quality::High, false) => 30.0,
-        (Quality::Balanced, true) => 40.0,
-        (Quality::Balanced, false) => 24.0,
-        (Quality::Saver, true) => 24.0,
-        (Quality::Saver, false) => 15.0,
+fn interval(input: &SceneInput, lively: bool, images: bool) -> Duration {
+    let [quick, steady, quiet]: [f32; 3] = match input.quality {
+        Quality::High => [60.0, 30.0, 20.0],
+        Quality::Balanced => [40.0, 24.0, 15.0],
+        Quality::Saver => [24.0, 15.0, 10.0],
+    };
+    // Behind other pages it's a blur.
+    let on_the_timer = input.calm < 0.5;
+    let fps = match (input.active, lively) {
+        (true, true) => quick,
+        (true, false) if on_the_timer => steady,
+        (false, true) => steady,
+        _ => quiet,
     };
     // Copying images back from the GPU is the expensive part of that route.
     let fps = if images { fps.min(30.0) } else { fps };
@@ -563,13 +567,20 @@ mod tests {
     }
 
     #[test]
-    fn background_windows_draw_less() {
-        let front = SceneInput::default();
+    fn frames_go_where_they_are_seen() {
+        let front = SceneInput {
+            active: true,
+            calm: 0.0,
+            ..Default::default()
+        };
         let back = SceneInput {
             active: false,
             ..front
         };
-        assert!(interval(&back, false) > interval(&front, false));
-        assert!(interval(&front, true) > interval(&front, false));
+        let behind = SceneInput { calm: 1.0, ..front };
+        assert!(interval(&front, true, false) < interval(&front, false, false));
+        assert!(interval(&front, false, false) < interval(&back, false, false));
+        assert!(interval(&front, false, false) < interval(&behind, false, false));
+        assert!(interval(&front, true, false) < interval(&front, true, true));
     }
 }

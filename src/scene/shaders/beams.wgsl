@@ -2,6 +2,7 @@
 // passes of eight samples reach as far as sixty-four would in one.
 
 @group(1) @binding(0) var source: texture_2d<f32>;
+@group(1) @binding(1) var result: texture_storage_2d<rgba16float, write>;
 
 fn smear(p: vec2f, stride: f32, raw: bool) -> vec4f {
     // The light comes from above the upper left, so the shafts fan out.
@@ -25,8 +26,16 @@ fn smear(p: vec2f, stride: f32, raw: bool) -> vec4f {
     return vec4f(vec3f(sum / total), 1.0);
 }
 
-@fragment
-fn short_beams(in: Screen) -> @location(0) vec4f { return smear(in.p, 3.4, true); }
+fn center_of(id: vec2u) -> vec2f {
+    return (vec2f(id) + 0.5) / vec2f(textureDimensions(result)) * f.view.xy;
+}
 
-@fragment
-fn long_beams(in: Screen) -> @location(0) vec4f { return smear(in.p, 27.0, false); }
+@compute @workgroup_size(8, 8)
+fn short_beams(@builtin(global_invocation_id) id: vec3u) {
+    textureStore(result, id.xy, smear(center_of(id.xy), 3.4, true));
+}
+
+@compute @workgroup_size(8, 8)
+fn long_beams(@builtin(global_invocation_id) id: vec3u) {
+    textureStore(result, id.xy, smear(center_of(id.xy), 27.0, false));
+}

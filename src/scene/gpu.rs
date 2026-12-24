@@ -1,11 +1,14 @@
 //! Draws the scene with wgpu. One frame is:
 //!
-//! 1. `caustics`: a grid of light rays lands on the wall (additive)
-//! 2. `beams`: the same light smeared into shafts
-//! 3. `tank`: wall, digits, water and surface, in HDR
-//! 4. `particles`: bubbles, drops, dust
-//! 5. `blur`: a few halving and doubling passes, for glow and calm pages
-//! 6. `present`: tone, grain and encoding, to whatever the caller provides
+//! 1. `soften`: light shafts (`beams`) out of the caustics and a `blur` of the
+//!    scene, for glow and calm pages. Both use what the previous frame left
+//! 2. `caustics`: a grid of light rays lands on the wall (additive)
+//! 3. `tank`: wall, digits, water and surface, in HDR, then `particles`
+//! 4. `present`: tone, grain and encoding, to whatever the caller provides
+//!
+//! Everything in `soften` fits in one compute pass. That matters: on Metal, wgpu
+//! spends two command buffers on every pass, and those cost more CPU time than
+//! everything else here put together.
 
 use std::sync::{Arc, OnceLock};
 
@@ -135,13 +138,17 @@ struct Targets {
     caustics: wgpu::TextureView,
     caustics_width: u32,
     scene: wgpu::TextureView,
-    beams: [wgpu::TextureView; 2],
-    beam_binds: [wgpu::BindGroup; 2],
-    blur: Vec<wgpu::TextureView>,
+    beams: [Smear; 2],
+    shrink: Vec<Smear>,
+    grow: Vec<Smear>,
     tank_bind: wgpu::BindGroup,
-    shrink_binds: Vec<wgpu::BindGroup>,
-    grow_binds: Vec<wgpu::BindGroup>,
     present_bind: wgpu::BindGroup,
+}
+
+/// One texture filtered into another by a compute shader.
+struct Smear {
+    textures: wgpu::BindGroup,
+    size: (u32, u32),
 }
 
 /// What the wall shows.
@@ -176,6 +183,7 @@ pub struct Renderer {
     base_layout: wgpu::BindGroupLayout,
     one_texture: wgpu::BindGroupLayout,
     two_textures: wgpu::BindGroupLayout,
+    smear_layout: wgpu::BindGroupLayout,
     base_bind: wgpu::BindGroup,
     backdrop: Option<BackdropTexture>,
     /// The background that is on its way out.
@@ -184,20 +192,25 @@ pub struct Renderer {
     /// A 1x1 stand-in while there's no background image.
     blank: wgpu::TextureView,
     caustics: wgpu::RenderPipeline,
-    beams: [wgpu::RenderPipeline; 2],
+    beams: [wgpu::ComputePipeline; 2],
     tank: wgpu::RenderPipeline,
     particles: wgpu::RenderPipeline,
-    shrink: wgpu::RenderPipeline,
-    grow: wgpu::RenderPipeline,
+    shrink: wgpu::ComputePipeline,
+    grow: wgpu::ComputePipeline,
     mip: wgpu::RenderPipeline,
     present: wgpu::RenderPipeline,
     targets: Option<Targets>,
+    frames: u32,
 }
+
+/// Passes that use the shared bindings.
+const STAGES: wgpu::ShaderStages =
+    wgpu::ShaderStages::VERTEX_FRAGMENT.union(wgpu::ShaderStages::COMPUTE);
 
 fn texture_entry(binding: u32, dimension: wgpu::TextureViewDimension) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+        visibility: STAGES,
         ty: wgpu::BindingType::Texture {
             sample_type: wgpu::TextureSampleType::Float { filterable: true },
             view_dimension: dimension,
@@ -236,7 +249,7 @@ impl Renderer {
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    visibility: STAGES,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
@@ -246,7 +259,7 @@ impl Renderer {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    visibility: STAGES,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
@@ -263,6 +276,22 @@ impl Renderer {
         let two_textures = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("two textures"),
             entries: &[texture_entry(0, flat), texture_entry(1, flat)],
+        });
+        let smear_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("smear"),
+            entries: &[
+                texture_entry(0, flat),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: HDR,
+                        view_dimension: flat,
+                    },
+                    count: None,
+                },
+            ],
         });
         let sprites_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("particles"),
@@ -335,12 +364,31 @@ impl Renderer {
                 cache: None,
             })
         };
+        let compute = |file: &str, entry: &str| {
+            let source = shader("common") + &shader(file);
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(file),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            });
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(file),
+                bind_group_layouts: &[Some(&base_layout), Some(&smear_layout)],
+                immediate_size: 0,
+            });
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&layout),
+                module: &module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
         let list = wgpu::PrimitiveTopology::TriangleList;
         let strip = wgpu::PrimitiveTopology::TriangleStrip;
         let one = Some(&one_texture);
         let caustics = pipeline("caustics", "ray", "light", None, HDR, Some(add), list);
-        let beams = ["short_beams", "long_beams"]
-            .map(|name| pipeline("beams", "fullscreen", name, one, HDR, None, list));
+        let beams = ["short_beams", "long_beams"].map(|name| compute("beams", name));
         let two = Some(&two_textures);
         let tank = pipeline("water", "fullscreen", "tank", two, HDR, None, list);
         let particles = pipeline(
@@ -352,9 +400,9 @@ impl Renderer {
             Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
             strip,
         );
-        let shrink = pipeline("blur", "fullscreen", "shrink", one, HDR, None, list);
-        let grow = pipeline("blur", "fullscreen", "grow", one, HDR, None, list);
-        let mip = pipeline("blur", "fullscreen", "shrink", one, BACKDROP, None, list);
+        let shrink = compute("blur", "shrink");
+        let grow = compute("blur", "grow");
+        let mip = pipeline("blur", "fullscreen", "mip", one, BACKDROP, None, list);
         let present = pipeline("present", "fullscreen", "present", two, output, None, list);
 
         let frame = device.create_buffer(&wgpu::BufferDescriptor {
@@ -436,6 +484,7 @@ impl Renderer {
             base_layout,
             one_texture,
             two_textures,
+            smear_layout,
             base_bind,
             backdrop: None,
             leaving: None,
@@ -450,6 +499,7 @@ impl Renderer {
             mip,
             present,
             targets: None,
+            frames: 0,
             gpu,
         }
     }
@@ -559,10 +609,10 @@ impl Renderer {
 
     fn make_targets(&self, width: u32, height: u32, logical: (f32, f32), quality: Quality) -> Targets {
         let device = &self.gpu.device;
-        let target = |label: &str, w: u32, h: u32| {
+        let target = |label: &str, (w, h): (u32, u32), usage: wgpu::TextureUsages| {
+            let usage = usage | wgpu::TextureUsages::TEXTURE_BINDING;
             device
-                .create_texture(&texture(label, extent(w.max(1), h.max(1), 1), 1, HDR, wgpu::TextureUsages::TEXTURE_BINDING
-                        | wgpu::TextureUsages::RENDER_ATTACHMENT))
+                .create_texture(&texture(label, extent(w, h, 1), 1, HDR, usage))
                 .create_view(&Default::default())
         };
         let detail = match quality {
@@ -570,30 +620,45 @@ impl Renderer {
             Quality::Balanced => 0.9,
             Quality::Saver => 0.6,
         };
-        let caustics_width = (logical.0 * detail) as u32;
-        let caustics_height = (logical.1 * detail) as u32;
-        let caustics = target("caustics", caustics_width, caustics_height);
-        let beams = [(); 2].map(|_| target("beams", caustics_width / 3, caustics_height / 3));
-        let scene = target("scene", width, height);
-        let blur: Vec<_> = (1..=BLUR_LEVELS as u32)
-            .map(|level| target("blur", width >> level, height >> level))
+        let sized = |w: u32, h: u32| (w.max(1), h.max(1));
+        let light = sized((logical.0 * detail) as u32, (logical.1 * detail) as u32);
+        let drawn = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        let computed = wgpu::TextureUsages::STORAGE_BINDING;
+        let caustics = target("caustics", light, drawn);
+        let scene = target("scene", (width, height), drawn);
+        let shaft = sized(light.0 / 3, light.1 / 3);
+        let shafts = [(); 2].map(|_| target("beams", shaft, computed));
+        let halves: Vec<_> = (1..=BLUR_LEVELS as u32)
+            .map(|level| {
+                let size = sized(width >> level, height >> level);
+                (target("blur", size, computed), size)
+            })
             .collect();
-        let one = |view| bind_views(device, &self.one_texture, &[view]);
-        let mut shrink_binds = vec![one(&scene)];
-        shrink_binds.extend(blur[..BLUR_LEVELS - 1].iter().map(one));
+        let smear = |from, to, size| Smear {
+            textures: bind_views(device, &self.smear_layout, &[from, to]),
+            size,
+        };
+        let mut shrink = vec![smear(&scene, &halves[0].0, halves[0].1)];
+        shrink.extend(halves.windows(2).map(|pair| smear(&pair[0].0, &pair[1].0, pair[1].1)));
+        let grow = halves
+            .windows(2)
+            .rev()
+            .map(|pair| smear(&pair[1].0, &pair[0].0, pair[0].1))
+            .collect();
         Targets {
             size: (width, height),
             quality,
-            tank_bind: bind_views(device, &self.two_textures, &[&caustics, &beams[1]]),
-            beam_binds: [one(&caustics), one(&beams[0])],
-            shrink_binds,
-            grow_binds: blur.iter().map(one).collect(),
-            present_bind: bind_views(device, &self.two_textures, &[&scene, &blur[0]]),
+            tank_bind: bind_views(device, &self.two_textures, &[&caustics, &shafts[1]]),
+            present_bind: bind_views(device, &self.two_textures, &[&scene, &halves[0].0]),
+            beams: [
+                smear(&caustics, &shafts[0], shaft),
+                smear(&shafts[0], &shafts[1], shaft),
+            ],
+            shrink,
+            grow,
             caustics,
-            beams,
-            caustics_width: caustics_width.max(1),
+            caustics_width: light.0,
             scene,
-            blur,
         }
     }
 
@@ -606,14 +671,18 @@ impl Renderer {
         let heights = sim.waves.heights();
         let at = |ix: isize| heights[ix.clamp(0, COLUMNS as isize - 1) as usize];
         let step = width / COLUMNS as f32;
-        let front = |ix: isize| at(ix) + sim.ambient((ix as f32 + 0.5) * step);
+        let fronts: Vec<f32> = (-1..=COLUMNS as isize)
+            .map(|ix| at(ix) + sim.ambient((ix as f32 + 0.5) * step))
+            .collect();
         let mut row = Vec::with_capacity(COLUMNS * 4);
         for ix in 0..COLUMNS as isize {
             let x = (ix as f32 + 0.5) * step;
             // The far edge moves less, and a little out of step.
             let back = at(ix - 7) * 0.62 + sim.ambient(x * 0.93 + 71.0) * 0.6;
-            let slope = (front(ix + 1) - front(ix - 1)) / (2.0 * step);
-            row.extend([front(ix), back, slope, 0.0].map(f16::from_f32));
+            // `fronts` starts one column to the left of the window.
+            let [before, front, after] = [0, 1, 2].map(|next| fronts[ix as usize + next]);
+            let slope = (after - before) / (2.0 * step);
+            row.extend([front, back, slope, 0.0].map(f16::from_f32));
         }
         queue.write_texture(
             self.waves.as_image_copy(),
@@ -732,9 +801,12 @@ impl Renderer {
             self.rebind();
         }
         let quality = sim.input.quality;
-        if self.targets.as_ref().map(|t| (t.size, t.quality)) != Some(((width, height), quality)) {
+        let fresh =
+            self.targets.as_ref().map(|t| (t.size, t.quality)) != Some(((width, height), quality));
+        if fresh {
             self.targets = Some(self.make_targets(width, height, logical, quality));
         }
+        self.frames = self.frames.wrapping_add(1);
         let Some(targets) = &self.targets else {
             return;
         };
@@ -747,33 +819,19 @@ impl Renderer {
 
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         let clear = Some(wgpu::Color::TRANSPARENT);
-        let fullscreen = |encoder: &mut wgpu::CommandEncoder,
-                          label: &str,
-                          pipeline: &wgpu::RenderPipeline,
-                          source: &wgpu::BindGroup,
-                          target: &wgpu::TextureView| {
-            draw(encoder, label, target, None, |pass| {
-                pass.set_pipeline(pipeline);
-                pass.set_bind_group(0, &self.base_bind, &[]);
-                pass.set_bind_group(1, source, &[]);
-                pass.draw(0..3, 0..1);
-            });
-        };
-
+        // On the timer the blur is only a trace of glow: now and then is enough.
+        let blur = sim.calm.value > 0.004 || self.frames.is_multiple_of(4);
+        if !fresh {
+            self.soften(&mut encoder, targets, true, blur);
+        }
         draw(&mut encoder, "caustics", &targets.caustics, clear, |pass| {
             pass.set_pipeline(&self.caustics);
             pass.set_bind_group(0, &self.base_bind, &[]);
             pass.set_index_buffer(self.grids[grid].slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..GRIDS[grid][0] * GRIDS[grid][1] * 6, 0, 0..4);
         });
-        for ix in 0..2 {
-            fullscreen(
-                &mut encoder,
-                "beams",
-                &self.beams[ix],
-                &targets.beam_binds[ix],
-                &targets.beams[ix],
-            );
+        if fresh {
+            self.soften(&mut encoder, targets, true, false);
         }
         draw(&mut encoder, "tank", &targets.scene, clear, |pass| {
             pass.set_pipeline(&self.tank);
@@ -784,32 +842,38 @@ impl Renderer {
             pass.set_bind_group(1, &self.sprites_bind, &[]);
             pass.draw(0..4, 0..sim.particles.len() as u32);
         });
-        for level in 0..BLUR_LEVELS {
-            fullscreen(
-                &mut encoder,
-                "shrink",
-                &self.shrink,
-                &targets.shrink_binds[level],
-                &targets.blur[level],
-            );
+        if fresh {
+            self.soften(&mut encoder, targets, false, true);
         }
-        for level in (1..BLUR_LEVELS).rev() {
-            fullscreen(
-                &mut encoder,
-                "grow",
-                &self.grow,
-                &targets.grow_binds[level],
-                &targets.blur[level - 1],
-            );
-        }
-        fullscreen(
-            &mut encoder,
-            "present",
-            &self.present,
-            &targets.present_bind,
-            output,
-        );
+        draw(&mut encoder, "present", output, None, |pass| {
+            pass.set_pipeline(&self.present);
+            pass.set_bind_group(0, &self.base_bind, &[]);
+            pass.set_bind_group(1, &targets.present_bind, &[]);
+            pass.draw(0..3, 0..1);
+        });
         self.gpu.queue.submit([encoder.finish()]);
+    }
+
+    fn soften(&self, encoder: &mut wgpu::CommandEncoder, targets: &Targets, beams: bool, blur: bool) {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("soften"),
+            timestamp_writes: None,
+        });
+        pass.set_bind_group(0, &self.base_bind, &[]);
+        let mut run = |pipeline: &wgpu::ComputePipeline, smear: &Smear| {
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(1, &smear.textures, &[]);
+            pass.dispatch_workgroups(smear.size.0.div_ceil(8), smear.size.1.div_ceil(8), 1);
+        };
+        if beams {
+            for (pipeline, smear) in self.beams.iter().zip(&targets.beams) {
+                run(pipeline, smear);
+            }
+        }
+        if blur {
+            targets.shrink.iter().for_each(|smear| run(&self.shrink, smear));
+            targets.grow.iter().for_each(|smear| run(&self.grow, smear));
+        }
     }
 }
 
@@ -1020,6 +1084,22 @@ mod tests {
                 count * 16
             })
             .sum()
+    }
+
+    #[test]
+    fn shaders_are_valid() {
+        use wgpu::naga::{front::wgsl, valid};
+        let check = |name: &str, source: String| {
+            let module = wgsl::parse_str(&source)
+                .unwrap_or_else(|err| panic!("{name}: {}", err.emit_to_string(&source)));
+            valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::default())
+                .validate(&module)
+                .unwrap_or_else(|err| panic!("{name}: {}", err.emit_to_string(&source)));
+        };
+        let common = shader("common");
+        for name in ["caustics", "beams", "water", "particles", "blur", "present"] {
+            check(name, format!("{common}\n{}", shader(name)));
+        }
     }
 
     #[test]

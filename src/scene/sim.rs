@@ -174,7 +174,7 @@ impl Simulation {
             pointer: None,
             pointer_speed: (0.0, 0.0),
             pointer_presence: Spring::new(0.0, 2.0, 1.0),
-            wall_fade: Spring::new(1.0, 0.55, 1.0),
+            wall_fade: Spring::new(1.0, 0.95, 1.0),
             rain: Spring::new(0.0, 0.4, 1.0),
             rain_time: 0.0,
             since_drip: 0.0,
@@ -337,10 +337,21 @@ impl Simulation {
             && self.flow.settled(0.002)
             && self.flash < 0.004
             && !clock_moving
-            && self.slots.iter().all(|s| {
-                s.morph >= 1.0 && s.x.settled(0.001) && s.opacity.settled(0.002)
-            })
+            && (self.clock_opacity.value < 0.01
+                || self.slots.iter().all(|s| {
+                    s.morph >= 1.0 && s.x.settled(0.001) && s.opacity.settled(0.002)
+                }))
             && self.look.close_to(&self.input.look))
+    }
+
+    /// Something quick is going on. The rest of the time the water only sways,
+    /// which looks the same with fewer frames.
+    pub fn lively(&self) -> bool {
+        let falling = |p: &Particle| matches!(p.kind, Kind::Drop | Kind::Spray);
+        self.animating()
+            || self.rain.value > 0.02
+            || self.waves.energy() > 9.0
+            || self.particles.iter().any(falling)
     }
 
     /// Nothing moves on its own: motion is off or the water froze over.
@@ -586,8 +597,11 @@ impl Simulation {
             self.clock_opacity.jump(self.clock_opacity.target);
             self.gauge_opacity.jump(self.gauge_opacity.target);
         }
-        self.clock_opacity.step(dt);
-        self.gauge_opacity.step(dt);
+        for opacity in [&mut self.clock_opacity, &mut self.gauge_opacity] {
+            // Gone before the page that comes in needs the space.
+            opacity.set_frequency(if opacity.target > 0.5 { 1.6 } else { 3.4 });
+            opacity.step(dt);
+        }
 
         let text = self.input.clock.text(now);
         let glyphs: Vec<u32> = text

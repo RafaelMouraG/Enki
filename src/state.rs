@@ -222,6 +222,8 @@ pub struct Enki {
     /// Phases that ran to their end since the app opened; windows compare it to
     /// celebrate once.
     pub finished_phases: u32,
+    /// The time left as the windows last showed it.
+    shown_clock: String,
     /// Wall-clock start of the phase currently on the clock, for the history.
     phase_started_at: Option<i64>,
     media: MediaWatcher,
@@ -287,6 +289,7 @@ impl Enki {
             system_dark: is_dark(cx.window_appearance()),
             error,
             finished_phases: 0,
+            shown_clock: String::new(),
             phase_started_at: None,
             media,
             listen_tracker: ListenTracker::default(),
@@ -633,7 +636,12 @@ impl Enki {
             self.announce(finished);
             cx.notify();
         } else if self.timer.is_running() {
-            cx.notify();
+            // Nothing on screen changes between seconds.
+            let clock = format_clock(self.timer.remaining(now));
+            if clock != self.shown_clock {
+                self.shown_clock = clock;
+                cx.notify();
+            }
         }
 
         if Local::now().date_naive() != self.stats_day {

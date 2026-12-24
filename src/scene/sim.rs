@@ -205,6 +205,12 @@ impl Simulation {
         if (input.width - self.input.width).abs() > 0.5 {
             self.waves.set_width(input.width);
         }
+        let (old, new) = (self.input.tank(), input.tank());
+        if old != new {
+            // A resized window holds the water it had, at the same mark.
+            let fill = (old.bottom - self.level.value) / (old.bottom - old.top);
+            self.level.value = new.bottom - (new.bottom - new.top) * fill;
+        }
         self.input = input;
     }
 
@@ -746,6 +752,17 @@ mod tests {
         });
         sim.step(1.0 / 60.0, sim.input.now);
         assert_eq!(sim.level.value, sim.level.target);
+    }
+
+    #[test]
+    fn resizing_keeps_the_mark() {
+        let mut sim = Simulation::new(input(ClockState::Idle, false));
+        run(&mut sim, 5.0);
+        sim.update(SceneInput {
+            height: 500.0,
+            ..sim.input
+        });
+        assert!((sim.level.value - sim.tank().y_for(25.0)).abs() < 1.0);
     }
 
     #[test]

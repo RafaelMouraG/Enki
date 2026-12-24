@@ -28,6 +28,8 @@ const GRIDS: [[u32; 2]; 3] = [[208, 150], [140, 100], [84, 40]];
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const BACKDROP: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8UnormSrgb;
 const BLUR_LEVELS: usize = 5;
+/// Rays bunch up into slivers thinner than a pixel.
+const LIGHT_SAMPLES: u32 = 4;
 /// The water in front of the wall, as a share of the distance to it.
 const PERSPECTIVE: f32 = 0.055;
 
@@ -137,6 +139,8 @@ fn shader(name: &str) -> String {
 struct Targets {
     size: (u32, u32),
     quality: Quality,
+    /// The samples behind `caustics`; tile memory only, where there is such a thing.
+    rays: wgpu::TextureView,
     caustics: wgpu::TextureView,
     caustics_width: u32,
     scene: wgpu::TextureView,
@@ -351,7 +355,10 @@ impl Renderer {
                     ..Default::default()
                 },
                 depth_stencil: None,
-                multisample: Default::default(),
+                multisample: wgpu::MultisampleState {
+                    count: if file == "caustics" { LIGHT_SAMPLES } else { 1 },
+                    ..Default::default()
+                },
                 fragment: Some(wgpu::FragmentState {
                     module: &module,
                     entry_point: Some(fragment),
@@ -583,7 +590,7 @@ impl Renderer {
                     &self.blank,
                 ],
             );
-            draw(&mut encoder, "mips", &view(level), None, |pass| {
+            draw(&mut encoder, "mips", (&view(level), None), |pass| {
                 pass.set_pipeline(&self.mip);
                 pass.set_bind_group(0, &base, &[]);
                 pass.set_bind_group(1, &source, &[]);
@@ -627,6 +634,18 @@ impl Renderer {
         let drawn = wgpu::TextureUsages::RENDER_ATTACHMENT;
         let computed = wgpu::TextureUsages::STORAGE_BINDING;
         let caustics = target("caustics", light, drawn);
+        let rays = device
+            .create_texture(&wgpu::TextureDescriptor {
+                sample_count: LIGHT_SAMPLES,
+                ..texture(
+                    "rays",
+                    extent(light.0, light.1, 1),
+                    1,
+                    HDR,
+                    drawn | wgpu::TextureUsages::TRANSIENT_ATTACHMENT,
+                )
+            })
+            .create_view(&Default::default());
         let scene = target("scene", (width, height), drawn);
         let shaft = sized(light.0 / 3, light.1 / 3);
         let shafts = [(); 2].map(|_| target("beams", shaft, computed));
@@ -658,6 +677,7 @@ impl Renderer {
             ],
             shrink,
             grow,
+            rays,
             caustics,
             caustics_width: light.0,
             scene,
@@ -820,13 +840,13 @@ impl Renderer {
         self.upload(sim, logical.0 / targets.caustics_width as f32, GRIDS[grid]);
 
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
-        let clear = Some(wgpu::Color::TRANSPARENT);
         // On the timer the blur is only a trace of glow: now and then is enough.
         let blur = sim.calm.value > 0.004 || self.frames.is_multiple_of(4);
         if !fresh {
             self.soften(&mut encoder, targets, true, blur);
         }
-        draw(&mut encoder, "caustics", &targets.caustics, clear, |pass| {
+        let rays = (&targets.rays, Some(&targets.caustics));
+        draw(&mut encoder, "caustics", rays, |pass| {
             pass.set_pipeline(&self.caustics);
             pass.set_bind_group(0, &self.base_bind, &[]);
             pass.set_index_buffer(self.grids[grid].slice(..), wgpu::IndexFormat::Uint32);
@@ -835,7 +855,7 @@ impl Renderer {
         if fresh {
             self.soften(&mut encoder, targets, true, false);
         }
-        draw(&mut encoder, "tank", &targets.scene, clear, |pass| {
+        draw(&mut encoder, "tank", (&targets.scene, None), |pass| {
             pass.set_pipeline(&self.tank);
             pass.set_bind_group(0, &self.base_bind, &[]);
             pass.set_bind_group(1, &targets.tank_bind, &[]);
@@ -847,7 +867,7 @@ impl Renderer {
         if fresh {
             self.soften(&mut encoder, targets, false, true);
         }
-        draw(&mut encoder, "present", output, None, |pass| {
+        draw(&mut encoder, "present", (output, None), |pass| {
             pass.set_pipeline(&self.present);
             pass.set_bind_group(0, &self.base_bind, &[]);
             pass.set_bind_group(1, &targets.present_bind, &[]);
@@ -910,11 +930,12 @@ fn base_bind_group(
     })
 }
 
+/// Runs a pass over a cleared target, or over its samples when a second view is
+/// there to receive their average.
 fn draw(
     encoder: &mut wgpu::CommandEncoder,
     label: &str,
-    target: &wgpu::TextureView,
-    clear: Option<wgpu::Color>,
+    (target, resolved): (&wgpu::TextureView, Option<&wgpu::TextureView>),
     f: impl FnOnce(&mut wgpu::RenderPass<'_>),
 ) {
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -922,10 +943,13 @@ fn draw(
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view: target,
             depth_slice: None,
-            resolve_target: None,
+            resolve_target: resolved,
             ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(clear.unwrap_or(wgpu::Color::BLACK)),
-                store: wgpu::StoreOp::Store,
+                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                store: match resolved {
+                    Some(_) => wgpu::StoreOp::Discard,
+                    None => wgpu::StoreOp::Store,
+                },
             },
         })],
         ..Default::default()

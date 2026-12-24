@@ -11,7 +11,9 @@
 //! - `size w h`, `mini` (toggles the mini window)
 //! - `park` (moves the window almost off the screen; it still renders)
 //! - `elapsed <seconds>` (fast-forwards the running timer)
-//! - `shot <png>`, `shotmini <png>`, `rec <dir> <fps> <ms>`
+//! - `shot <png>`, `shotmini <png>`
+//! - `rec <dir> <fps> <ms>` (keeps filming while the next commands run; frames
+//!   are numbered by when they were taken, so a missing number is a late one)
 //!
 //! `ENKI_DEBUG_QUIET=1` keeps the app from taking the keyboard focus.
 
@@ -318,25 +320,43 @@ async fn run(command: &str, pointer: &mut Point<Pixels>, cx: &mut AsyncApp) {
             let fps: f32 = words.next().and_then(|w| w.parse().ok()).unwrap_or(20.);
             let ms: f32 = words.next().and_then(|w| w.parse().ok()).unwrap_or(2000.);
             std::fs::create_dir_all(&dir).ok();
-            let started = std::time::Instant::now();
-            let frames = (ms / 1000. * fps) as u32;
-            for frame in 0..frames {
-                let path = format!("{dir}/{frame:04}.png");
-                with_main(cx, |window, cx| {
-                    // Encode off the main thread so the recording keeps its pace.
-                    if let Some(image) = native::capture_window(window) {
-                        cx.background_executor()
-                            .spawn(async move { image.save(path) })
-                            .detach();
-                    }
-                });
-                let next = Duration::from_secs_f32((frame + 1) as f32 / fps);
-                let left = next.saturating_sub(started.elapsed());
-                cx.background_executor().timer(left).await;
-            }
-            pause(cx, 1500).await;
+            cx.spawn(async move |cx| film(cx, &dir, fps, ms).await)
+                .detach();
         }
         other => eprintln!("enki debug: unknown command {other:?}"),
+    }
+}
+
+async fn film(cx: &mut AsyncApp, dir: &str, fps: f32, ms: f32) {
+    let started = std::time::Instant::now();
+    loop {
+        let frame = (started.elapsed().as_secs_f32() * fps) as u32;
+        if frame as f32 >= ms / 1000. * fps {
+            break;
+        }
+        let path = format!("{dir}/{frame:05}.jpg");
+        with_main(cx, |window, cx| {
+            let Some(picture) = native::capture_window(window) else {
+                return;
+            };
+            // Shrink and encode elsewhere, so the film keeps its pace.
+            let scale = window.scale_factor();
+            cx.background_executor()
+                .spawn(async move {
+                    let (w, h) = (picture.width() as f32, picture.height() as f32);
+                    let (w, h) = ((w / scale) as u32, (h / scale) as u32);
+                    let small = image::imageops::thumbnail(&picture, w, h);
+                    let small = image::DynamicImage::ImageRgba8(small).into_rgb8();
+                    let file = std::fs::File::create(path)?;
+                    image::codecs::jpeg::JpegEncoder::new_with_quality(file, 93)
+                        .encode_image(&small)
+                        .map_err(std::io::Error::other)
+                })
+                .detach();
+        });
+        let next = Duration::from_secs_f32((frame + 1) as f32 / fps);
+        let left = next.saturating_sub(started.elapsed());
+        cx.background_executor().timer(left).await;
     }
 }
 

@@ -568,6 +568,9 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
                 }),
         )
     });
+    // The accent is also the water's color, so it can't be the chip's there.
+    let wet = tide.is_some();
+    let chip_ink = if wet { theme.text } else { theme.accent_text };
     let below = div()
         .flex()
         .flex_col()
@@ -580,26 +583,34 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
                 div().flex().justify_center().child(
                     div()
                         .id("current-task-chip")
+                        .relative()
                         .flex()
                         .items_center()
                         .gap(px(6.))
-                        .h(px(26.))
+                        .h(px(if wet { 30. } else { 26. }))
                         .pl(px(10.))
                         .pr(px(6.))
                         .rounded_full()
-                        .bg(theme.accent_soft)
-                        .text_color(theme.accent_text)
+                        .map(|d| match (wet, liquid) {
+                            (true, true) => {
+                                d.child(glass_styled("current-task", px(15.), true, theme))
+                            }
+                            (true, false) => d.bg(with_alpha(theme.surface, 0.8)),
+                            _ => d.bg(theme.accent_soft),
+                        })
+                        .text_color(chip_ink)
                         .text_size(px(12.5))
                         .font_weight(FontWeight::MEDIUM)
                         .child(
-                            icon(Icon::Target)
-                                .size(px(13.))
-                                .text_color(theme.accent_text),
+                            div()
+                                .relative()
+                                .child(icon(Icon::Target).size(px(13.)).text_color(chip_ink)),
                         )
-                        .child(div().max_w(px(360.)).ellipsis_child(title))
+                        .child(div().relative().max_w(px(360.)).ellipsis_child(title))
                         .child(
                             div()
                                 .id("complete-current-task")
+                                .relative()
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -611,15 +622,14 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
                                     native::haptic(Haptic::Generic)
                                 })
                                 .child(
-                                    icon(Icon::Check)
-                                        .size(px(12.))
-                                        .text_color(theme.accent_text),
+                                    icon(Icon::Check).size(px(12.)).text_color(chip_ink),
                                 )
                                 .on_click(on_model(&model, |m, cx| m.complete_current_task(cx))),
                         )
                         .child(
                             div()
                                 .id("clear-current-task")
+                                .relative()
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -627,7 +637,7 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
                                 .rounded_full()
                                 .cursor_pointer()
                                 .hover(|s| s.opacity(0.7))
-                                .child(icon(Icon::X).size(px(12.)).text_color(theme.accent_text))
+                                .child(icon(Icon::X).size(px(12.)).text_color(chip_ink))
                                 .on_click(on_model(&model, |m, cx| m.set_current_task(None, cx))),
                         ),
                 ),

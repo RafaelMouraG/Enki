@@ -8,14 +8,16 @@
 //! - `page timer|tasks|stats|wrapped|settings[:section]`
 //! - `move x y`, `down`, `up`, `click x y`, `drag x0 y0 x1 y1 <ms>` (macOS)
 //! - `key <keystroke>` (`key cmd-b`), `type <text>`
-//! - `size w h`, `mini` (toggles the mini window)
+//! - `size w h`, `mini` (toggles the mini window), `windows` (counts them)
 //! - `park` (moves the window almost off the screen; it still renders)
 //! - `elapsed <seconds>` (fast-forwards the running timer)
 //! - `shot <png>`, `shotmini <png>`
 //! - `rec <dir> <fps> <ms>` (keeps filming while the next commands run; frames
 //!   are numbered by when they were taken, so a missing number is a late one)
 //!
-//! `ENKI_DEBUG_QUIET=1` keeps the app from taking the keyboard focus.
+//! `ENKI_DEBUG_QUIET=1` keeps the app from taking the keyboard focus. With
+//! `ENKI_DEBUG_UNSEEN=1` scripts also work while the window is covered or the
+//! screen is locked (macOS).
 
 use std::{path::Path, time::Duration};
 
@@ -184,8 +186,27 @@ pub fn run_script(cx: &mut App) {
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .map(str::to_string)
         .collect();
+    if std::env::var_os("ENKI_DEBUG_UNSEEN").is_some() {
+        native::pretend_seen();
+        cx.spawn(async move |cx: &mut AsyncApp| loop {
+            pause(cx, 16).await;
+            let mut target = None;
+            with_main(cx, |window, _| target = native::pointer_target(window));
+            if let Some(target) = target {
+                native::draw_unseen(target);
+            }
+        })
+        .detach();
+    }
     cx.spawn(async move |cx: &mut AsyncApp| {
         let mut pointer = point(px(0.), px(0.));
+        // Opening the window takes a while on a busy machine.
+        for _ in 0..500 {
+            if main_window(cx).is_some() {
+                break;
+            }
+            pause(cx, 20).await;
+        }
         for command in commands {
             run(&command, &mut pointer, cx).await;
         }
@@ -297,6 +318,10 @@ async fn run(command: &str, pointer: &mut Point<Pixels>, cx: &mut AsyncApp) {
             let to = size(px(number(0)), px(number(1)));
             with_main(cx, |window, _| window.resize(to));
         }
+        "windows" => {
+            let count = cx.update(|cx| cx.windows().len()).unwrap_or(0);
+            eprintln!("enki debug: {count} open");
+        }
         "park" => with_main(cx, |window, _| native::park_window(window)),
         "mini" => {
             cx.update(crate::toggle_mini_window).ok();
@@ -362,9 +387,6 @@ async fn film(cx: &mut AsyncApp, dir: &str, fps: f32, ms: f32) {
 }
 
 fn shoot(window: &Window, path: &str) {
-    if !native::window_visible(window) {
-        eprintln!("enki debug: the window is covered, so {path} is out of date");
-    }
     match native::window_number(window).and_then(|n| native::capture_window(n, true)) {
         Some(image) => match image.save(Path::new(path)) {
             Ok(()) => eprintln!("enki debug: {}x{} {path}", image.width(), image.height()),

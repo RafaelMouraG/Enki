@@ -126,9 +126,10 @@ mod fallback {
     pub fn park_window(_: &Window) {}
 
     #[cfg(debug_assertions)]
-    pub fn window_visible(_: &Window) -> bool {
-        true
-    }
+    pub fn pretend_seen() {}
+
+    #[cfg(debug_assertions)]
+    pub fn draw_unseen(_: usize) {}
 
     #[cfg(debug_assertions)]
     pub fn pointer_target(_: &Window) -> Option<usize> {
@@ -583,10 +584,40 @@ mod mac {
         state & NS_WINDOW_OCCLUSION_VISIBLE != 0
     }
 
-    /// Hidden windows aren't redrawn.
+    /// Makes the app believe its windows are on screen, so that scripts also work
+    /// while they're covered or the screen is locked.
     #[cfg(debug_assertions)]
-    pub fn window_visible(window: &Window) -> bool {
-        gpui_view(window).is_some_and(|gpui| unsafe { on_screen(gpui) })
+    pub fn pretend_seen() {
+        type Getter = extern "C" fn(&Object, Sel) -> usize;
+        extern "C" fn seen(_: &Object, _: Sel) -> usize {
+            NS_WINDOW_OCCLUSION_VISIBLE
+        }
+        if let Some(class) = Class::get("GPUIWindow") {
+            let types = CString::new("Q@:").unwrap_or_default();
+            unsafe {
+                let method = std::mem::transmute::<Getter, runtime::Imp>(seen);
+                let class = class as *const Class as *mut Class;
+                runtime::class_addMethod(class, sel!(occlusionState), method, types.as_ptr());
+            }
+        }
+    }
+
+    /// Draws a frame, which macOS doesn't ask for when nobody can see the window.
+    /// `target` is from [`pointer_target`] and nothing may be borrowing the window.
+    #[cfg(debug_assertions)]
+    pub fn draw_unseen(target: usize) {
+        let view = target as Id;
+        unsafe {
+            let window: Id = msg_send![view, window];
+            if window.is_null() {
+                return;
+            }
+            let state: usize = msg_send![super(window, class!(NSWindow)), occlusionState];
+            if state & NS_WINDOW_OCCLUSION_VISIBLE == 0 {
+                let layer: Id = msg_send![view, layer];
+                let _: () = msg_send![view, displayLayer: layer];
+            }
+        }
     }
 
     #[cfg(debug_assertions)]

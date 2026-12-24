@@ -1115,12 +1115,13 @@ impl Enki {
         }
     }
 
-    /// Starts the current phase over as if it had been running for `seconds`.
+    /// Runs the current phase as if it had started `seconds` earlier.
     pub fn debug_fast_forward(&mut self, seconds: u64, cx: &mut Context<Self>) {
+        let elapsed = self.timer.elapsed(Instant::now()).as_secs() + seconds;
         self.timer.reset();
-        self.phase_started_at = Some(now() - seconds as i64);
+        self.phase_started_at = Some(now() - elapsed as i64);
         self.timer
-            .start(Instant::now() - Duration::from_secs(seconds));
+            .start(Instant::now() - Duration::from_secs(elapsed));
         cx.notify();
     }
 }

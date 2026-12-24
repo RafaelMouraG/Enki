@@ -235,9 +235,6 @@ fn wrapped_hero(
 ) -> AnyElement {
     let top_track = wrapped.top_tracks.first();
     let top_artist = wrapped.top_artists.first();
-    let hero_art = top_track
-        .and_then(|t| t.art_path.as_deref())
-        .or_else(|| top_artist.and_then(|a| a.art_path.as_deref()));
 
     let headline = top_artist
         .map(|a| a.artist.clone())
@@ -245,7 +242,13 @@ fn wrapped_hero(
         .unwrap_or_else(|| "Sua trilha sonora".to_string());
     let about: Vec<String> = [
         top_artist.map(|a| format!("Artista nº 1, com {}", format_listen_time(a.seconds))),
-        top_track.map(|t| format!("Música nº 1: {}", t.title)),
+        top_track.map(|t| match top_artist {
+            // Someone else's song says whose it is.
+            Some(a) if !t.artist.is_empty() && !t.artist.eq_ignore_ascii_case(&a.artist) => {
+                format!("Música nº 1: {}, de {}", t.title, t.artist)
+            }
+            _ => format!("Música nº 1: {}", t.title),
+        }),
     ]
     .into_iter()
     .flatten()
@@ -257,7 +260,7 @@ fn wrapped_hero(
     };
 
     let poster = Poster {
-        art: hero_art.map(str::to_string),
+        art: wrapped.cover().map(str::to_string),
         badge,
         headline,
         about,

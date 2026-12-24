@@ -19,7 +19,7 @@ Um timer pomodoro para macOS e Ubuntu, escrito em Rust com [GPUI](https://gpui.r
 - **Timer** com ciclos configuráveis (foco, pausa curta, pausa longa a cada N focos), presets rápidos, extensão de `+5 min` e início automático opcional de pausas e focos.
 - **Tarefas**: estimativa em pomodoros (inclusive com atalho `~N`), edição inline, reordenação, tarefa atual vinculada ao timer e contagem automática quando um foco termina.
 - **Estatísticas**: foco de hoje, sequência de dias, recorde, gráficos interativos (tubos que enchem com os últimos 7 dias e um lago de bolhas com os últimos 6 meses), histórico de sessões recentes, registro manual e exportação em CSV.
-- **Wrapped**: retrospectiva das músicas e artistas mais ouvidos por período (7 dias, mês, ano ou tudo), com filtro para músicas ouvidas durante o foco, em um pôster com as cores da capa mais tocada.
+- **Wrapped**: retrospectiva das músicas e artistas mais ouvidos por período (7 dias, mês, ano ou tudo), com filtro para músicas ouvidas durante o foco, em um pôster com a capa e as cores do artista mais ouvido.
 - **Barra de menus (macOS) / bandeja (Ubuntu)** com uma gota que esvazia junto com o tempo, o tempo restante e atalhos para iniciar, pausar, pular e reiniciar.
 - **Barra lateral que encolhe**: aberta, mostra as páginas, as tarefas abertas e a música. Recolhida (`⌘/Ctrl + B`), vira uma cápsula só com os ícones, e o conteúdo fica no centro da janela.
 - **Modo mini**: janela pequena que flutua sobre as outras.

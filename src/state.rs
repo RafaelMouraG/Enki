@@ -212,7 +212,7 @@ pub struct Enki {
     pub wrapped_period: WrappedPeriod,
     pub wrapped_focus_only: bool,
     pub wrapped: MusicWrapped,
-    /// Cover of the most played track in `wrapped`.
+    /// The cover on the poster of the Wrapped page.
     pub cover: Option<Cover>,
     cover_job: Option<Task<()>>,
     /// The local day `stats` was computed for, to refresh "today" after midnight.
@@ -651,6 +651,7 @@ impl Enki {
 
         if Local::now().date_naive() != self.stats_day {
             self.reload_stats();
+            self.sync_cover(cx);
             cx.notify();
         }
 
@@ -669,6 +670,7 @@ impl Enki {
                 crate::store::now(),
             ) {
                 self.save_listen(listen);
+                self.sync_cover(cx);
                 cx.notify();
             }
         }
@@ -789,16 +791,13 @@ impl Enki {
         }
     }
 
-    /// Looks for the cover of the current ranking and its main color, for the
-    /// Wrapped page to take on.
+    /// Reads the cover on the poster and its main color, for the Wrapped page
+    /// to take on while it's open.
     fn sync_cover(&mut self, cx: &mut Context<Self>) {
-        let wrapped = &self.wrapped;
-        let track = wrapped.top_tracks.first();
-        let artist = wrapped.top_artists.first();
-        let art = track
-            .and_then(|track| track.art_path.as_ref())
-            .or_else(|| artist.and_then(|artist| artist.art_path.as_ref()))
-            .map(PathBuf::from);
+        if self.page != Page::Wrapped {
+            return;
+        }
+        let art = self.wrapped.cover().map(PathBuf::from);
         self.cover_job = None;
         if self.cover.as_ref().map(|cover| &cover.path) == art.as_ref() {
             return;

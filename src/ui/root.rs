@@ -825,7 +825,7 @@ impl RootView {
             let mut input = water::describe(enki, Theme::get(cx), size, window);
             input.calm = if enki.page == Page::Timer { 0. } else { 1. };
             let wall = match &enki.cover {
-                // The tank takes on the cover of the most played track.
+                // The tank takes on the cover on the poster.
                 Some(cover) if enki.page == Page::Wrapped => {
                     let theme = Theme::get(cx).around(cover.tint);
                     input.look = Look::new(theme.accent, theme.is_dark, theme.scrim, COVER_DIM);

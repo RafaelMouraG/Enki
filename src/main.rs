@@ -131,14 +131,16 @@ fn open_main_window(cx: &mut App) -> Option<WindowHandle<RootView>> {
 }
 
 pub fn show_main_window(cx: &mut App) {
-    let existing = cx.global::<Windows>().main;
-    let alive = existing.is_some_and(|handle| {
-        handle
-            .update(cx, |_, window, _| window.activate_window())
-            .is_ok()
-    });
-    if !alive {
-        open_main_window(cx);
+    let main = cx.global::<Windows>().main;
+    match main.filter(|main| cx.windows().contains(&(*main).into())) {
+        // Later: a shortcut gets here while its own window is busy with the key,
+        // and a busy window can't be reached.
+        Some(main) => cx.defer(move |cx| {
+            main.update(cx, |_, window, _| window.activate_window()).ok();
+        }),
+        None => {
+            open_main_window(cx);
+        }
     }
     cx.activate(true);
 }

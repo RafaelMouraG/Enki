@@ -1,6 +1,6 @@
 # Enki
 
-Um timer pomodoro para macOS e Ubuntu, escrito em Rust com [GPUI](https://gpui.rs) (o framework de UI do Zed) e [wgpu](https://wgpu.rs). A janela é um tanque de água, e o nível é o tempo que falta: o foco esvazia o tanque, a pausa congela a água e o descanso enche tudo de novo com chuva. O layout é inspirado no [Zeron](https://github.com/zeronsh/zeron): barra lateral, cartões arredondados, cor de destaque e imagem de fundo.
+Um timer pomodoro para macOS e Ubuntu, escrito em Rust com [GPUI](https://gpui.rs) (o framework de UI do Zed) e [wgpu](https://wgpu.rs). A janela é um tanque de água, e o nível é o tempo que falta: o foco esvazia o tanque, a pausa congela a água e o descanso enche tudo de novo com chuva. O layout é inspirado no [Zeron](https://github.com/zeronsh/zeron): cartões arredondados, cor de destaque e imagem de fundo.
 
 ![Timer durante um foco](docs/screenshots/timer.jpg)
 
@@ -21,11 +21,11 @@ Um timer pomodoro para macOS e Ubuntu, escrito em Rust com [GPUI](https://gpui.r
 - **Estatísticas**: foco de hoje, sequência de dias, recorde, gráficos interativos (tubos que enchem com os últimos 7 dias e um lago de bolhas com os últimos 6 meses), histórico de sessões recentes, registro manual e exportação em CSV.
 - **Wrapped**: retrospectiva das músicas e artistas mais ouvidos por período (7 dias, mês, ano ou tudo), com filtro para músicas ouvidas durante o foco, em um pôster com a capa e as cores do artista mais ouvido.
 - **Barra de menus (macOS) / bandeja (Ubuntu)** com uma gota que esvazia junto com o tempo, o tempo restante e atalhos para iniciar, pausar, pular e reiniciar.
-- **Barra lateral que encolhe**: aberta, mostra as páginas, as tarefas abertas e a música. Recolhida (`⌘/Ctrl + B`), vira uma cápsula só com os ícones, e o conteúdo fica no centro da janela.
+- **Barra lateral em forma de régua**: as páginas são marcas na parede do tanque, de frente para a escala de minutos, com os nomes direto sobre a água. Uma pérola desliza até a página atual e mexe a água ao atravessar a superfície. No timer, levar o mouse até a régua mostra também as tarefas abertas. Recolhida (`⌘/Ctrl + B`), ficam só as marcas, e os nomes aparecem quando o mouse chega perto.
 - **Modo mini**: janela pequena que flutua sobre as outras.
 - **Música tocando agora**: mostra e controla Spotify e Apple Music (macOS) ou qualquer player MPRIS (Linux), sem login e funcionando com conta grátis, com pausa automática opcional nas pausas.
 - **Aparência**: sistema/claro/escuro, 7 cores de destaque, imagem ou vídeo de fundo (visto através da água) com desfoque, e "usar cores do papel de parede" (o destaque, a água e um leve tom das superfícies vêm da imagem).
-- **Vidro líquido**: no macOS 26 ou mais novo, a barra lateral flutuante, os cartões e os controles do timer usam o Liquid Glass do sistema (`NSGlassEffectView`), que refrata a imagem de fundo. No Ubuntu e em macOS mais antigos o vidro é desenhado pelo app: superfícies translúcidas com borda iluminada.
+- **Vidro líquido**: no macOS 26 ou mais novo, os cartões e os controles do timer usam o Liquid Glass do sistema (`NSGlassEffectView`), que refrata a imagem de fundo. No Ubuntu e em macOS mais antigos o vidro é desenhado pelo app: superfícies translúcidas com borda iluminada. Quem não gosta de vidro escolhe o material translúcido ou o sólido nas configurações.
 - **Qualidade da água**: alta, equilibrada ou econômica (até 60, 40 ou 24 quadros por segundo). A taxa cai sozinha quando a água está calma, em outras páginas e com a janela em segundo plano, e o desenho para com o timer pausado ou com a janela escondida. Com "reduzir movimento", só o nível muda.
 - **Feedback tátil**: no trackpad Force Touch do Mac, os botões do timer, o seletor de fase e os interruptores dão um toque, e os sliders das configurações "travam" em cada posição com um clique sentido no dedo.
 - Notificações nativas e som ao fim de cada fase.

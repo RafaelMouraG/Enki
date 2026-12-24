@@ -328,32 +328,34 @@ async fn run(command: &str, pointer: &mut Point<Pixels>, cx: &mut AsyncApp) {
 }
 
 async fn film(cx: &mut AsyncApp, dir: &str, fps: f32, ms: f32) {
+    let mut window = None;
+    with_main(cx, |main, _| window = native::window_number(main));
+    let Some(window) = window else {
+        eprintln!("enki debug: can't film here");
+        return;
+    };
     let started = std::time::Instant::now();
+    let mut taken = None;
     loop {
         let frame = (started.elapsed().as_secs_f32() * fps) as u32;
         if frame as f32 >= ms / 1000. * fps {
             break;
         }
+        if taken.replace(frame) == Some(frame) {
+            cx.background_executor().timer(Duration::from_millis(2)).await;
+            continue;
+        }
         let path = format!("{dir}/{frame:05}.jpg");
-        with_main(cx, |window, cx| {
-            let Some(picture) = native::capture_window(window) else {
-                return;
-            };
-            // Shrink and encode elsewhere, so the film keeps its pace.
-            let scale = window.scale_factor();
-            cx.background_executor()
-                .spawn(async move {
-                    let (w, h) = (picture.width() as f32, picture.height() as f32);
-                    let (w, h) = ((w / scale) as u32, (h / scale) as u32);
-                    let small = image::imageops::thumbnail(&picture, w, h);
-                    let small = image::DynamicImage::ImageRgba8(small).into_rgb8();
-                    let file = std::fs::File::create(path)?;
-                    image::codecs::jpeg::JpegEncoder::new_with_quality(file, 93)
-                        .encode_image(&small)
-                        .map_err(std::io::Error::other)
-                })
-                .detach();
-        });
+        cx.background_executor()
+            .spawn(async move {
+                let picture = native::capture_window(window, false)?;
+                let picture = image::DynamicImage::ImageRgba8(picture).into_rgb8();
+                let file = std::fs::File::create(path).ok()?;
+                image::codecs::jpeg::JpegEncoder::new_with_quality(file, 93)
+                    .encode_image(&picture)
+                    .ok()
+            })
+            .detach();
         let next = Duration::from_secs_f32((frame + 1) as f32 / fps);
         let left = next.saturating_sub(started.elapsed());
         cx.background_executor().timer(left).await;
@@ -364,7 +366,7 @@ fn shoot(window: &Window, path: &str) {
     if !native::window_visible(window) {
         eprintln!("enki debug: the window is covered, so {path} is out of date");
     }
-    match native::capture_window(window) {
+    match native::window_number(window).and_then(|n| native::capture_window(n, true)) {
         Some(image) => match image.save(Path::new(path)) {
             Ok(()) => eprintln!("enki debug: {}x{} {path}", image.width(), image.height()),
             Err(err) => eprintln!("enki debug: {path}: {err}"),

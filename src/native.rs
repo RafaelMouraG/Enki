@@ -109,7 +109,12 @@ mod fallback {
     }
 
     #[cfg(debug_assertions)]
-    pub fn capture_window(_: &Window) -> Option<image::RgbaImage> {
+    pub fn window_number(_: &Window) -> Option<u32> {
+        None
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn capture_window(_: u32, _: bool) -> Option<image::RgbaImage> {
         None
     }
 
@@ -492,16 +497,28 @@ mod mac {
         image::RgbaImage::from_raw(w as u32, h as u32, pixels)
     }
 
-    /// Screenshot of this window alone, glass included. An app may read its own
-    /// windows without the Screen Recording permission.
+    /// What the window server calls this window.
     #[cfg(debug_assertions)]
-    pub fn capture_window(window: &Window) -> Option<image::RgbaImage> {
+    pub fn window_number(window: &Window) -> Option<u32> {
+        let gpui = gpui_view(window)?;
+        let number: isize = unsafe {
+            let ns_window: Id = msg_send![gpui, window];
+            msg_send![ns_window, windowNumber]
+        };
+        u32::try_from(number).ok()
+    }
+
+    /// Screenshot of one window alone, glass included, on any thread. An app may
+    /// read its own windows without the Screen Recording permission.
+    #[cfg(debug_assertions)]
+    pub fn capture_window(number: u32, retina: bool) -> Option<image::RgbaImage> {
         extern "C" {
             fn dlsym(handle: *mut c_void, symbol: *const std::ffi::c_char) -> *mut c_void;
         }
         type CreateImage = unsafe extern "C" fn(CGRect, u32, u32, u32) -> *const c_void;
         const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
-        let gpui = gpui_view(window)?;
+        // "Bounds ignore framing" (no shadow), and perhaps "nominal resolution".
+        let options = if retina { 1 } else { 1 | 1 << 4 };
         unsafe {
             // Marked unavailable in recent SDKs, so it's looked up by name.
             let symbol = dlsym(RTLD_DEFAULT, c"CGWindowListCreateImage".as_ptr());
@@ -509,16 +526,15 @@ mod mac {
                 return None;
             }
             let create: CreateImage = std::mem::transmute(symbol);
-            let ns_window: Id = msg_send![gpui, window];
-            let number: isize = msg_send![ns_window, windowNumber];
-            // CGRectNull, "including window", "bounds ignore framing" (no shadow).
+            // CGRectNull, for the window's own bounds.
             let null = CGRect {
                 x: f64::INFINITY,
                 y: f64::INFINITY,
                 w: 0.,
                 h: 0.,
             };
-            let cg = create(null, 1 << 3, number as u32, 1);
+            const INCLUDING_WINDOW: u32 = 1 << 3;
+            let cg = create(null, INCLUDING_WINDOW, number, options);
             if cg.is_null() {
                 return None;
             }

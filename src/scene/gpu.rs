@@ -32,6 +32,8 @@ const BLUR_LEVELS: usize = 5;
 const PERSPECTIVE: f32 = 0.055;
 
 pub struct Gpu {
+    /// Makes surfaces for windows, which only macOS uses.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub instance: wgpu::Instance,
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,

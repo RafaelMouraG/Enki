@@ -25,6 +25,7 @@ use super::{
 use crate::native::SceneLayer;
 
 /// Where the frames go.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub enum Output {
     /// Straight to a Metal layer under GPUI's view (macOS).
     Layer(SceneLayer),
@@ -71,6 +72,8 @@ struct Mailbox {
     fresh: bool,
     stop: bool,
     failed: bool,
+    /// A frame has been shown.
+    drew: bool,
     image: Option<Arc<RenderImage>>,
 }
 
@@ -103,6 +106,7 @@ impl Stage {
                 fresh: true,
                 stop: false,
                 failed: false,
+                drew: false,
                 image: None,
             }),
             wake: Condvar::new(),
@@ -130,6 +134,12 @@ impl Stage {
     /// True once the scene gave up; the caller should fall back to the plain look.
     pub fn failed(&self) -> bool {
         self.shared.lock().failed
+    }
+
+    /// False while the first frame is on its way: pipelines take a moment to
+    /// build, and much longer without a real GPU.
+    pub fn drew(&self) -> bool {
+        self.shared.lock().drew
     }
 
     /// Starts describing a frame. Digits and scale stay hidden unless placed.
@@ -280,6 +290,7 @@ impl Hanging {
     }
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 enum Screen {
     Layer {
         surface: wgpu::Surface<'static>,
@@ -293,6 +304,7 @@ enum Screen {
 const LAYER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 
 impl Screen {
+    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
     fn open(gpu: &Gpu, output: Output) -> anyhow::Result<Self> {
         Ok(match output {
             #[cfg(target_os = "macos")]
@@ -452,6 +464,7 @@ fn perform(shared: &Shared, output: Output) -> anyhow::Result<()> {
 
         let pace = interval(&input, sim.lively(), images);
         if screen.present(&gpu, &mut renderer, &sim, shared) {
+            shared.lock().drew = true;
             meter.count(now);
             // Counting from when this frame was due keeps an even rhythm.
             let on_time = now.saturating_duration_since(was_due) < pace;

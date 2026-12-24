@@ -380,7 +380,7 @@ fn main_nav(view: &mut RootView, window: &mut Window, cx: &mut Context<RootView>
 
     // The timer page shows the player itself, larger.
     let now_playing = now_playing_data.map(|np| {
-        player::row(&np, &model, &theme, false, window, cx)
+        player::contents(&np, &model, &theme, false, window, cx)
             .mx(px(10.))
             .mb(px(8.))
             .p(px(8.))

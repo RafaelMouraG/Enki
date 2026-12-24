@@ -67,6 +67,7 @@ pub fn gauge(
             tide.stage.place_gauge(GaugeBox {
                 x: f32::from(right - tide.offset.x) - FLOAT_X,
                 grabbed: held || hovered,
+                held,
             });
             let y_of = |minutes: f32| bounds.top() + px(tank.y_for(minutes));
             marks(right, y_of, with_alpha(ink, strength), window, cx);

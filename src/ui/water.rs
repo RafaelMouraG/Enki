@@ -8,15 +8,16 @@ use std::{
 };
 
 use gpui::{
-    canvas, point, prelude::*, px, AnyElement, Context, DispatchPhase, MouseButton, MouseDownEvent,
-    MouseExitEvent, MouseMoveEvent, Pixels, Point, RenderImage, Task, Window,
+    canvas, div, point, prelude::*, px, Animation, AnimationExt as _, AnyElement, Context,
+    DispatchPhase, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, Pixels, Point,
+    RenderImage, Task, Window,
 };
 
 use crate::{
     native::{self, SceneLayer},
     scene::{self, DigitsBox, Look, Output, SceneEvent, SceneInput, Stage, Wall},
     state::{self, Enki},
-    theme::Theme,
+    theme::{display_font, Theme},
 };
 
 /// Painting frames through GPUI copies them, so those are kept a bit smaller.
@@ -44,6 +45,8 @@ pub struct Tide {
     pub offset: Point<Pixels>,
     /// The window is being resized.
     pub live: bool,
+    /// The scene hasn't shown anything yet.
+    pub dry: bool,
 }
 
 impl Water {
@@ -91,6 +94,7 @@ impl Water {
             stage.send(SceneEvent::Finished);
         }
         Tide {
+            dry: !stage.drew(),
             stage,
             offset,
             live,
@@ -127,8 +131,9 @@ impl Water {
         images: bool,
         cx: &mut Context<V>,
     ) {
-        let pause = Duration::from_millis(if images { 12 } else { 700 });
+        let mut dry = true;
         self._pump = Some(cx.spawn(async move |view, cx| loop {
+            let pause = Duration::from_millis(if images || dry { 12 } else { 700 });
             cx.background_executor().timer(pause).await;
             let going = view.update(cx, |view, cx| {
                 let water = access(view);
@@ -141,6 +146,10 @@ impl Water {
                     // Not now: the model may be the one updating this view.
                     cx.defer(|cx| state::model(cx).update(cx, |m, cx| m.apply_theme(cx)));
                     return false;
+                }
+                if dry && stage.drew() {
+                    dry = false;
+                    cx.notify();
                 }
                 if let Some(image) = stage.take_image() {
                     if let Some(old) = water.image.replace(image) {
@@ -158,10 +167,11 @@ impl Water {
 }
 
 impl Tide {
-    /// Reserves room for the clock; the scene draws the digits there.
-    pub fn digits(&self, cap_height: f32) -> AnyElement {
+    /// Reserves room for the clock; the scene draws the digits there. Should its
+    /// first frame take long, plain ones stand in.
+    pub fn digits(&self, text: &str, cap_height: f32, theme: &Theme) -> AnyElement {
         let tide = self.clone();
-        canvas(
+        let place = canvas(
             |_, _, _| {},
             move |bounds, _, _, _| {
                 let center = bounds.center() - tide.offset;
@@ -173,8 +183,42 @@ impl Tide {
                 });
             },
         )
-        .size_full()
-        .into_any_element()
+        .size_full();
+        if !self.dry {
+            return place.into_any_element();
+        }
+        let size = px(cap_height / scene::CAP_HEIGHT);
+        let stand_in = div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .font(display_font())
+            .text_size(size)
+            .line_height(size)
+            .text_color(theme.text)
+            .children(text.chars().map(|ch| {
+                let advance = scene::advance(ch);
+                div()
+                    .flex()
+                    .flex_none()
+                    .justify_center()
+                    .w(size * advance)
+                    .child(ch.to_string())
+            }))
+            .with_animation(
+                "dry-clock",
+                Animation::new(Duration::from_millis(900)),
+                // Usually the water is there before this shows.
+                |el, t| el.opacity((t * 3. - 2.).max(0.)),
+            );
+        div()
+            .relative()
+            .size_full()
+            .child(place)
+            .child(stand_in)
+            .into_any_element()
     }
 
     /// Lets the water feel the pointer inside this element's parent.

@@ -20,8 +20,9 @@ use crate::{
     },
 };
 
-/// The card's contents in a flex row; callers give it a background.
-pub fn row(
+/// The card's contents; callers give it a background. The large one is a row, the
+/// small one has the controls below, so the sidebar has room for the title.
+pub fn contents(
     np: &NowPlaying,
     model: &Entity<Enki>,
     theme: &Theme,
@@ -122,9 +123,18 @@ pub fn row(
         glyph_size + 1.,
     );
     let next = media_button("np-next", Icon::SkipForward, MediaCommand::Next, glyph_size);
-
-    div()
+    let controls = div()
         .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(if large { 4. } else { 14. }))
+        .child(prev)
+        .child(toggle)
+        .child(next);
+
+    let track = div()
+        .flex()
+        .min_w_0()
         .items_center()
         .gap(px(if large { 12. } else { 10. }))
         .child(art)
@@ -147,14 +157,15 @@ pub fn row(
                         .text_color(theme.text_muted)
                         .ellipsis_child(np.artist.clone()),
                 ),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(if large { 4. } else { 0. }))
-                .child(prev)
-                .child(toggle)
-                .child(next),
-        )
+        );
+    let whole = div().flex();
+    if large {
+        whole
+            .items_center()
+            .gap(px(12.))
+            .child(track.flex_1())
+            .child(controls)
+    } else {
+        whole.flex_col().gap(px(4.)).child(track).child(controls)
+    }
 }

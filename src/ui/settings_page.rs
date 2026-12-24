@@ -688,9 +688,9 @@ fn appearance(
                 "Qualidade da água",
                 Some(
                     match s.water_quality {
-                        Quality::High => "60 quadros por segundo e luz detalhada no fundo.",
-                        Quality::Balanced => "40 quadros por segundo; gasta menos bateria.",
-                        Quality::Saver => "24 quadros por segundo e luz mais simples.",
+                        Quality::High => "Até 60 quadros por segundo e luz detalhada no fundo.",
+                        Quality::Balanced => "Até 40 quadros por segundo; gasta menos bateria.",
+                        Quality::Saver => "Até 24 quadros por segundo e luz mais simples.",
                     }
                     .into(),
                 ),

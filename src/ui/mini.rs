@@ -221,7 +221,7 @@ impl Render for MiniView {
                     .flex_none()
                     .w(px(clock_width(&clock_text) * cap))
                     .h(px(cap * 1.1))
-                    .child(tide.digits(cap))
+                    .child(tide.digits(&clock_text, cap, &theme))
                     .into_any_element()
             }
             None => div()
@@ -270,7 +270,8 @@ impl Render for MiniView {
             .relative()
             .map(|d| {
                 if wet {
-                    d.children(picture)
+                    let bare = picture.is_none() && !scene::has_own_layer();
+                    d.when(bare, |d| d.bg(theme.window_bg)).children(picture)
                 } else if theme.native_glass {
                     d.child(glass("mini", radius::LG, &theme))
                 } else {

@@ -183,7 +183,7 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
                         .flex_none()
                         .w(px(width))
                         .h(px(cap * 1.16))
-                        .child(tide.digits(cap)),
+                        .child(tide.digits(&clock_text, cap, theme)),
                 )
                 .child(status)
                 .into_any_element()
@@ -475,7 +475,7 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
 
     // The current task (or a quick focus intention) and, when something is playing, the player.
     let player_card = now_playing.as_ref().map(|np| {
-        let row = player::row(np, &model, theme, true, window, cx)
+        let row = player::contents(np, &model, theme, true, window, cx)
             .relative()
             .size_full()
             .pl(px(8.))

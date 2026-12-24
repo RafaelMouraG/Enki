@@ -25,6 +25,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+pub use glyphs::CAP_HEIGHT;
 pub use look::{water_tones, Look};
 pub use stage::{Output, Stage, Wall};
 
@@ -100,17 +101,16 @@ pub struct Clock {
 
 /// Width of a clock reading, as a multiple of its digits' height.
 pub fn clock_width(text: &str) -> f32 {
-    let ems: f32 = text
-        .bytes()
-        .map(|b| {
-            if b == b':' {
-                glyphs::COLON_ADVANCE
-            } else {
-                glyphs::DIGIT_ADVANCE
-            }
-        })
-        .sum();
-    ems / glyphs::CAP_HEIGHT
+    text.chars().map(advance).sum::<f32>() / CAP_HEIGHT
+}
+
+/// Room for a character of the clock, in ems.
+pub fn advance(ch: char) -> f32 {
+    if ch == ':' {
+        glyphs::COLON_ADVANCE
+    } else {
+        glyphs::DIGIT_ADVANCE
+    }
 }
 
 impl Clock {
@@ -154,6 +154,8 @@ pub struct GaugeBox {
     pub x: f32,
     /// Grown while the pointer can grab it.
     pub grabbed: bool,
+    /// The pointer is dragging the level.
+    pub held: bool,
 }
 
 /// Everything the interface tells the scene.

@@ -35,6 +35,7 @@ pub enum Pointer {
 
 /// Media displayed in the native backdrop layer beneath GPUI.
 #[derive(Clone, Debug)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub enum BackdropMedia<'a> {
     Image(&'a Path),
     Animated(Arc<RenderImage>),
@@ -43,6 +44,7 @@ pub enum BackdropMedia<'a> {
 
 /// What sits under the glass views (or directly under GPUI for native video).
 #[derive(Clone, Debug)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub struct Backdrop<'a> {
     pub color: Hsla,
     pub media: Option<BackdropMedia<'a>>,
@@ -56,6 +58,7 @@ pub struct Backdrop<'a> {
 
 /// A `CAMetalLayer` for another thread to draw into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub struct SceneLayer(usize);
 
 impl SceneLayer {

@@ -20,6 +20,8 @@ pub const OCTAVES: usize = 8;
 
 const MORPH: f32 = 0.42;
 const GRAVITY: f32 = 1500.0;
+/// How fast the level finds a new height.
+const LEVEL_HZ: f32 = 0.55;
 /// Noise textures repeat after this many cells, so drifting ones can wrap.
 const NOISE_PERIOD: f64 = 256.0;
 
@@ -153,7 +155,7 @@ impl Simulation {
         let level = input.tank().y_for(input.clock.minutes_of_water(input.now));
         let mut sim = Self {
             look: input.look,
-            level: Spring::new(level, 0.55, 0.82),
+            level: Spring::new(level, LEVEL_HZ, 0.82),
             waves: WaveField::new(COLUMNS, input.width),
             particles: Vec::with_capacity(MAX_PARTICLES),
             slots: [Slot::hidden(); SLOTS],
@@ -382,6 +384,9 @@ impl Simulation {
 
         let tank = self.tank();
         self.level.target = tank.y_for(clock.minutes_of_water(now));
+        // Water takes its time, except to follow a hand.
+        let held = self.input.gauge.is_some_and(|gauge| gauge.held);
+        self.level.set_frequency(if held { 3.4 } else { LEVEL_HZ });
         let first = !std::mem::replace(&mut self.started, true);
         if first || instant {
             for spring in [
@@ -394,6 +399,10 @@ impl Simulation {
             ] {
                 spring.jump(spring.target);
             }
+        }
+        if first && !instant {
+            // The water pours in when a window opens.
+            self.level.value = self.input.height;
         }
         let before = self.level.value;
         self.level.step(dt);
@@ -687,7 +696,7 @@ pub fn clock_text(remaining: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene::{Clock, DigitsBox};
+    use crate::scene::{Clock, DigitsBox, GaugeBox};
 
     fn input(state: ClockState, rest: bool) -> SceneInput {
         let now = Instant::now();
@@ -724,18 +733,56 @@ mod tests {
     }
 
     #[test]
+    fn a_new_window_fills_up() {
+        let mut sim = Simulation::new(input(ClockState::Idle, false));
+        sim.step(1.0 / 60.0, sim.input.now);
+        assert!(sim.level.value > 700.0, "starts empty");
+        run(&mut sim, 4.0);
+        assert!((sim.level.value - sim.level.target).abs() < 1.0);
+
+        let mut sim = Simulation::new(SceneInput {
+            reduce_motion: true,
+            ..sim.input
+        });
+        sim.step(1.0 / 60.0, sim.input.now);
+        assert_eq!(sim.level.value, sim.level.target);
+    }
+
+    #[test]
     fn a_running_focus_drains_the_tank() {
         let mut sim = Simulation::new(input(ClockState::Running, false));
-        run(&mut sim, 1.0);
+        run(&mut sim, 4.0);
         let start = sim.level.value;
         run(&mut sim, 30.0);
         assert!(sim.level.value > start, "level goes down as time passes");
     }
 
     #[test]
+    fn the_level_keeps_up_with_a_hand() {
+        let lag_after = |held: bool| {
+            let mut sim = Simulation::new(input(ClockState::Idle, false));
+            run(&mut sim, 1.0);
+            let mut dragged = input(ClockState::Idle, false);
+            dragged.clock.remaining = Duration::from_secs(50 * 60);
+            dragged.clock.total = dragged.clock.remaining;
+            dragged.clock.focus_total = dragged.clock.remaining;
+            dragged.gauge = Some(GaugeBox {
+                x: 700.0,
+                grabbed: true,
+                held,
+            });
+            sim.update(dragged);
+            run(&mut sim, 0.25);
+            (sim.level.value - sim.level.target).abs()
+        };
+        assert!(lag_after(true) < 6.0);
+        assert!(lag_after(false) > 30.0);
+    }
+
+    #[test]
     fn a_break_fills_it() {
         let mut sim = Simulation::new(input(ClockState::Running, true));
-        run(&mut sim, 1.0);
+        run(&mut sim, 4.0);
         let start = sim.level.value;
         run(&mut sim, 30.0);
         assert!(sim.level.value < start);

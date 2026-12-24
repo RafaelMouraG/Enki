@@ -107,6 +107,7 @@ pub fn render_scene() -> bool {
                 .then_some(crate::scene::GaugeBox {
                     x: w - 68.,
                     grabbed: false,
+                    held: false,
                 }),
             calm: number("calm", 0.),
             ..SceneInput::default()

@@ -22,6 +22,16 @@ pub enum Haptic {
     LevelChange,
 }
 
+/// Synthetic pointer input for debug scripts.
+#[cfg(debug_assertions)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pointer {
+    Move,
+    Down,
+    Drag,
+    Up,
+}
+
 /// Media displayed in the native backdrop layer beneath GPUI.
 #[derive(Clone, Debug)]
 pub enum BackdropMedia<'a> {
@@ -68,6 +78,22 @@ mod fallback {
     pub fn glass_end(_: &Window) {}
 
     pub fn glass_cleanup(_: &Window) {}
+
+    #[cfg(debug_assertions)]
+    pub fn capture_window(_: &Window) -> Option<image::RgbaImage> {
+        None
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn park_window(_: &Window) {}
+
+    #[cfg(debug_assertions)]
+    pub fn pointer_target(_: &Window) -> Option<usize> {
+        None
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn send_pointer(_: usize, _: Pointer, _: gpui::Point<Pixels>) {}
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -345,6 +371,141 @@ mod mac {
             CGImageRelease(cg_image);
             result
         })
+    }
+
+    /// Copies a `CGImage` into RGB, tolerating any source pixel format.
+    #[cfg(debug_assertions)]
+    unsafe fn rgba_from_cgimage(cg_image: *const c_void) -> Option<image::RgbaImage> {
+        let (w, h) = (CGImageGetWidth(cg_image), CGImageGetHeight(cg_image));
+        let space = CGColorSpaceCreateDeviceRGB();
+        let mut pixels = vec![0u8; w * h * 4];
+        // kCGImageAlphaPremultipliedLast
+        let ctx = CGBitmapContextCreate(
+            pixels.as_mut_ptr() as *mut c_void,
+            w,
+            h,
+            8,
+            w * 4,
+            space,
+            1,
+        );
+        CGColorSpaceRelease(space);
+        if ctx.is_null() {
+            return None;
+        }
+        let rect = CGRect {
+            x: 0.,
+            y: 0.,
+            w: w as f64,
+            h: h as f64,
+        };
+        CGContextDrawImage(ctx, rect, cg_image);
+        CGContextRelease(ctx);
+        image::RgbaImage::from_raw(w as u32, h as u32, pixels)
+    }
+
+    /// Screenshot of this window alone, glass included. An app may read its own
+    /// windows without the Screen Recording permission.
+    #[cfg(debug_assertions)]
+    pub fn capture_window(window: &Window) -> Option<image::RgbaImage> {
+        extern "C" {
+            fn dlsym(handle: *mut c_void, symbol: *const std::ffi::c_char) -> *mut c_void;
+        }
+        type CreateImage = unsafe extern "C" fn(CGRect, u32, u32, u32) -> *const c_void;
+        const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
+        let gpui = gpui_view(window)?;
+        unsafe {
+            // Marked unavailable in recent SDKs, so it's looked up by name.
+            let symbol = dlsym(RTLD_DEFAULT, c"CGWindowListCreateImage".as_ptr());
+            if symbol.is_null() {
+                return None;
+            }
+            let create: CreateImage = std::mem::transmute(symbol);
+            let ns_window: Id = msg_send![gpui, window];
+            let number: isize = msg_send![ns_window, windowNumber];
+            // CGRectNull, "including window", "bounds ignore framing" (no shadow).
+            let null = CGRect {
+                x: f64::INFINITY,
+                y: f64::INFINITY,
+                w: 0.,
+                h: 0.,
+            };
+            let cg = create(null, 1 << 3, number as u32, 1);
+            if cg.is_null() {
+                return None;
+            }
+            let image = rgba_from_cgimage(cg);
+            CGImageRelease(cg);
+            image
+        }
+    }
+
+    /// Slides the window almost off the right edge, so scripts can run without
+    /// covering what the user is doing.
+    #[cfg(debug_assertions)]
+    pub fn park_window(window: &Window) {
+        let Some(gpui) = gpui_view(window) else {
+            return;
+        };
+        unsafe {
+            let ns_window: Id = msg_send![gpui, window];
+            let screen: Id = msg_send![class!(NSScreen), mainScreen];
+            let frame: CGRect = msg_send![ns_window, frame];
+            let area: CGRect = msg_send![screen, frame];
+            let to = CGRect {
+                x: area.x + area.w - 6.,
+                ..frame
+            };
+            let _: () = msg_send![ns_window, setFrame: to display: YES];
+            let _: () = msg_send![ns_window, orderFrontRegardless];
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn pointer_target(window: &Window) -> Option<usize> {
+        gpui_view(window).map(|view| view as usize)
+    }
+
+    /// Calls the view's own mouse handlers with a made-up `NSEvent`.
+    #[cfg(debug_assertions)]
+    pub fn send_pointer(target: usize, kind: Pointer, at: gpui::Point<Pixels>) {
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct CGPoint {
+            x: f64,
+            y: f64,
+        }
+        unsafe impl objc::Encode for CGPoint {
+            fn encode() -> objc::Encoding {
+                unsafe { objc::Encoding::from_str("{CGPoint=dd}") }
+            }
+        }
+        let view = target as Id;
+        let event_type: usize = match kind {
+            Pointer::Down => 1,
+            Pointer::Up => 2,
+            Pointer::Move => 5,
+            Pointer::Drag => 6,
+        };
+        unsafe {
+            let window: Id = msg_send![view, window];
+            let number: isize = msg_send![window, windowNumber];
+            let location = CGPoint {
+                x: f32::from(at.x) as f64,
+                y: bounds_of(view).h - f32::from(at.y) as f64,
+            };
+            let info: Id = msg_send![class!(NSProcessInfo), processInfo];
+            let uptime: f64 = msg_send![info, systemUptime];
+            let event: Id = msg_send![class!(NSEvent), mouseEventWithType: event_type
+                location: location modifierFlags: 0usize timestamp: uptime windowNumber: number
+                context: NIL eventNumber: 0isize clickCount: 1isize pressure: 1.0f32];
+            let _: () = match kind {
+                Pointer::Down => msg_send![view, mouseDown: event],
+                Pointer::Up => msg_send![view, mouseUp: event],
+                Pointer::Move => msg_send![view, mouseMoved: event],
+                Pointer::Drag => msg_send![view, mouseDragged: event],
+            };
+        }
     }
 
     #[derive(Clone, Debug, PartialEq, Eq)]

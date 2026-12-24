@@ -976,19 +976,8 @@ impl Enki {
         if std::env::var("ENKI_DEBUG_SYNC").is_ok() {
             self.settings.reduce_motion = true;
         }
-        let page = std::env::var("ENKI_DEBUG_PAGE").unwrap_or_default();
-        let (page, sub) = page.split_once(':').unwrap_or((page.as_str(), ""));
-        let section = SettingsSection::ALL
-            .into_iter()
-            .find(|s| s.label().eq_ignore_ascii_case(sub))
-            .unwrap_or(SettingsSection::General);
-        self.page = match page {
-            "tasks" => Page::Tasks,
-            "stats" => Page::Stats,
-            "wrapped" => Page::Wrapped,
-            "settings" => Page::Settings(section),
-            _ => Page::Timer,
-        };
+        self.page =
+            crate::debug::parse_page(&std::env::var("ENKI_DEBUG_PAGE").unwrap_or_default());
         if let Ok(task) = std::env::var("ENKI_DEBUG_TASK") {
             self.current_task = self
                 .tasks
@@ -1001,6 +990,15 @@ impl Enki {
             self.timer
                 .start(Instant::now() - Duration::from_secs(9 * 60 + 23));
         }
+    }
+
+    /// Starts the current phase over as if it had been running for `seconds`.
+    pub fn debug_fast_forward(&mut self, seconds: u64, cx: &mut Context<Self>) {
+        self.timer.reset();
+        self.phase_started_at = Some(now() - seconds as i64);
+        self.timer
+            .start(Instant::now() - Duration::from_secs(seconds));
+        cx.notify();
     }
 }
 

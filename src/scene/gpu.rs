@@ -1,0 +1,962 @@
+//! Draws the scene with wgpu. One frame is:
+//!
+//! 1. `caustics`: a grid of light rays lands on the wall (additive)
+//! 2. `beams`: the same light smeared into shafts
+//! 3. `tank`: wall, digits, water and surface, in HDR
+//! 4. `particles`: bubbles, drops, dust
+//! 5. `blur`: a few halving and doubling passes, for glow and calm pages
+//! 6. `present`: tone, grain and encoding, to whatever the caller provides
+
+use std::sync::{Arc, OnceLock};
+
+use bytemuck::{Pod, Zeroable};
+use half::f16;
+use wgpu::util::DeviceExt as _;
+
+use super::{
+    glyphs,
+    sim::{Kind, Simulation, COLUMNS, MAX_PARTICLES, SLOTS},
+    Quality,
+};
+
+/// The rays' grid; must match `caustics.wgsl`.
+const GRID: [u32; 2] = [208, 150];
+const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const BACKDROP: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8UnormSrgb;
+const BLUR_LEVELS: usize = 5;
+/// The water in front of the wall, as a share of the distance to it.
+const PERSPECTIVE: f32 = 0.055;
+
+pub struct Gpu {
+    pub instance: wgpu::Instance,
+    pub adapter: wgpu::Adapter,
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+}
+
+impl Gpu {
+    /// The shared device, or `None` when this machine has no usable GPU.
+    pub fn get() -> Option<Arc<Gpu>> {
+        static GPU: OnceLock<Option<Arc<Gpu>>> = OnceLock::new();
+        GPU.get_or_init(|| match Self::open() {
+            Ok(gpu) => Some(Arc::new(gpu)),
+            Err(err) => {
+                log::warn!("no GPU for the water scene: {err:#}");
+                None
+            }
+        })
+        .clone()
+    }
+
+    fn open() -> anyhow::Result<Gpu> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            ..Default::default()
+        }))?;
+        let limits = wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits());
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                label: Some("enki scene"),
+                required_limits: limits,
+                ..Default::default()
+            }))?;
+        // The default handler aborts the app; a glitch in the scene shouldn't.
+        device.on_uncaptured_error(Arc::new(|err| log::error!("scene: {err}")));
+        Ok(Gpu {
+            instance,
+            adapter,
+            device,
+            queue,
+        })
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, Pod, Zeroable)]
+struct FrameData {
+    view: [f32; 4],
+    water: [f32; 4],
+    state: [f32; 4],
+    backdrop: [f32; 4],
+    backdrop_info: [f32; 4],
+    drift: [f32; 4],
+    phases: [f32; 8],
+    air_top: [f32; 4],
+    air_low: [f32; 4],
+    shallow: [f32; 4],
+    mid: [f32; 4],
+    deep: [f32; 4],
+    glow: [f32; 4],
+    ink: [f32; 4],
+    ink_wet: [f32; 4],
+    scrim: [f32; 4],
+    digits: [f32; 4],
+    gauge: [f32; 4],
+    pointer: [f32; 4],
+    misc: [f32; 4],
+    slots: [[f32; 4]; SLOTS],
+    slot_extra: [[f32; 4]; SLOTS],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, Pod, Zeroable)]
+struct Sprite {
+    place: [f32; 4],
+    shape: [f32; 4],
+}
+
+/// Shader sources. Debug builds read them from disk when they start, so a look
+/// can be tuned without recompiling.
+fn shader(name: &str) -> String {
+    macro_rules! sources {
+        ($($file:literal),*) => {
+            match name {
+                $($file => include_str!(concat!("shaders/", $file, ".wgsl")),)*
+                _ => unreachable!("unknown shader {name}"),
+            }
+        };
+    }
+    let embedded = sources!("common", "caustics", "beams", "water", "particles", "blur", "present");
+    if cfg!(debug_assertions) {
+        let path = format!("{}/src/scene/shaders/{name}.wgsl", env!("CARGO_MANIFEST_DIR"));
+        return std::fs::read_to_string(path).unwrap_or_else(|_| embedded.to_string());
+    }
+    embedded.to_string()
+}
+
+/// Textures that depend on the window size.
+struct Targets {
+    size: (u32, u32),
+    caustics: wgpu::TextureView,
+    caustics_width: u32,
+    scene: wgpu::TextureView,
+    beams: [wgpu::TextureView; 2],
+    beam_binds: [wgpu::BindGroup; 2],
+    blur: Vec<wgpu::TextureView>,
+    tank_bind: wgpu::BindGroup,
+    shrink_binds: Vec<wgpu::BindGroup>,
+    grow_binds: Vec<wgpu::BindGroup>,
+    present_bind: wgpu::BindGroup,
+}
+
+struct BackdropTexture {
+    texture: wgpu::Texture,
+    size: (u32, u32),
+    mips: u32,
+}
+
+pub struct Renderer {
+    gpu: Arc<Gpu>,
+    frame: wgpu::Buffer,
+    waves: wgpu::Texture,
+    waves_view: wgpu::TextureView,
+    glyphs_view: wgpu::TextureView,
+    sampler: wgpu::Sampler,
+    grid: wgpu::Buffer,
+    sprites: wgpu::Buffer,
+    sprites_bind: wgpu::BindGroup,
+    base_layout: wgpu::BindGroupLayout,
+    one_texture: wgpu::BindGroupLayout,
+    two_textures: wgpu::BindGroupLayout,
+    base_bind: wgpu::BindGroup,
+    backdrop: Option<BackdropTexture>,
+    /// A 1x1 stand-in while there's no background image.
+    blank: wgpu::TextureView,
+    caustics: wgpu::RenderPipeline,
+    beams: [wgpu::RenderPipeline; 2],
+    tank: wgpu::RenderPipeline,
+    particles: wgpu::RenderPipeline,
+    shrink: wgpu::RenderPipeline,
+    grow: wgpu::RenderPipeline,
+    mip: wgpu::RenderPipeline,
+    present: wgpu::RenderPipeline,
+    targets: Option<Targets>,
+}
+
+fn texture_entry(binding: u32, dimension: wgpu::TextureViewDimension) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: dimension,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
+fn bind_views(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    views: &[&wgpu::TextureView],
+) -> wgpu::BindGroup {
+    let entries: Vec<_> = views
+        .iter()
+        .enumerate()
+        .map(|(ix, view)| wgpu::BindGroupEntry {
+            binding: ix as u32,
+            resource: wgpu::BindingResource::TextureView(view),
+        })
+        .collect();
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout,
+        entries: &entries,
+    })
+}
+
+impl Renderer {
+    pub fn new(gpu: Arc<Gpu>, output: wgpu::TextureFormat) -> Self {
+        let device = &gpu.device;
+        let flat = wgpu::TextureViewDimension::D2;
+        let base_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("base"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                texture_entry(2, flat),
+                texture_entry(3, wgpu::TextureViewDimension::D2Array),
+                texture_entry(4, flat),
+            ],
+        });
+        let one_texture = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("one texture"),
+            entries: &[texture_entry(0, flat)],
+        });
+        let two_textures = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("two textures"),
+            entries: &[texture_entry(0, flat), texture_entry(1, flat)],
+        });
+        let sprites_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("particles"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+
+        let additive = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let add = wgpu::BlendState {
+            color: additive,
+            alpha: additive,
+        };
+        let pipeline = |file: &str,
+                        vertex: &str,
+                        fragment: &str,
+                        extra: Option<&wgpu::BindGroupLayout>,
+                        format: wgpu::TextureFormat,
+                        blend: Option<wgpu::BlendState>,
+                        topology: wgpu::PrimitiveTopology| {
+            let source = shader("common") + &shader(file);
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(file),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            });
+            let mut layouts = vec![Some(&base_layout)];
+            layouts.extend(extra.map(Some));
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(file),
+                bind_group_layouts: &layouts,
+                immediate_size: 0,
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(fragment),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some(vertex),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(fragment),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let list = wgpu::PrimitiveTopology::TriangleList;
+        let strip = wgpu::PrimitiveTopology::TriangleStrip;
+        let one = Some(&one_texture);
+        let caustics = pipeline("caustics", "ray", "light", None, HDR, Some(add), list);
+        let beams = ["short_beams", "long_beams"]
+            .map(|name| pipeline("beams", "fullscreen", name, one, HDR, None, list));
+        let two = Some(&two_textures);
+        let tank = pipeline("water", "fullscreen", "tank", two, HDR, None, list);
+        let particles = pipeline(
+            "particles",
+            "sprite",
+            "spark",
+            Some(&sprites_layout),
+            HDR,
+            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            strip,
+        );
+        let shrink = pipeline("blur", "fullscreen", "shrink", one, HDR, None, list);
+        let grow = pipeline("blur", "fullscreen", "grow", one, HDR, None, list);
+        let mip = pipeline("blur", "fullscreen", "shrink", one, BACKDROP, None, list);
+        let present = pipeline("present", "fullscreen", "present", two, output, None, list);
+
+        let frame = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("frame"),
+            size: size_of::<FrameData>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let sprites = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("particles"),
+            size: (size_of::<Sprite>() * MAX_PARTICLES) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let sprites_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("particles"),
+            layout: &sprites_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: sprites.as_entire_binding(),
+            }],
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("clamped"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
+        let grid = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("ray grid"),
+            contents: bytemuck::cast_slice(&grid_indices()),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+
+        let waves = device.create_texture(&texture("waterline", extent(COLUMNS as u32, 1, 1), 1, HDR, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST));
+        let fields = glyphs::distance_fields();
+        let glyph_atlas = device.create_texture_with_data(
+            &gpu.queue,
+            &texture("digits", extent(
+                    glyphs::CELL_WIDTH,
+                    glyphs::CELL_HEIGHT,
+                    glyphs::GLYPHS * glyphs::WEIGHTS,
+                ), 1, wgpu::TextureFormat::R16Float, wgpu::TextureUsages::TEXTURE_BINDING),
+            wgpu::util::TextureDataOrder::LayerMajor,
+            bytemuck::cast_slice(&fields),
+        );
+        let blank = device
+            .create_texture_with_data(
+                &gpu.queue,
+                &texture("blank", extent(1, 1, 1), 1, BACKDROP, wgpu::TextureUsages::TEXTURE_BINDING),
+                wgpu::util::TextureDataOrder::LayerMajor,
+                &[0, 0, 0, 255],
+            )
+            .create_view(&Default::default());
+        let waves_view = waves.create_view(&Default::default());
+        let glyphs_view = glyph_atlas.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        let base_bind = base_bind_group(
+            device,
+            &base_layout,
+            &frame,
+            &sampler,
+            [&waves_view, &glyphs_view, &blank],
+        );
+        Self {
+            frame,
+            waves,
+            waves_view,
+            glyphs_view,
+            sampler,
+            grid,
+            sprites,
+            sprites_bind,
+            base_layout,
+            one_texture,
+            two_textures,
+            base_bind,
+            backdrop: None,
+            blank,
+            caustics,
+            beams,
+            tank,
+            particles,
+            shrink,
+            grow,
+            mip,
+            present,
+            targets: None,
+            gpu,
+        }
+    }
+
+    /// Shows a background image: tightly packed BGRA, `None` for the plain wall.
+    pub fn set_backdrop(&mut self, image: Option<(&[u8], u32, u32)>) {
+        let Some((pixels, width, height)) = image else {
+            self.backdrop = None;
+            self.rebind();
+            return;
+        };
+        if width == 0 || height == 0 || pixels.len() < (width * height * 4) as usize {
+            return;
+        }
+        if self.backdrop.as_ref().map(|b| b.size) != Some((width, height)) {
+            let mips = (width.max(height).ilog2() + 1).min(7);
+            let texture = self.gpu.device.create_texture(&texture("backdrop", extent(width, height, 1), mips, BACKDROP, wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_DST
+                    | wgpu::TextureUsages::RENDER_ATTACHMENT));
+            self.backdrop = Some(BackdropTexture {
+                texture,
+                size: (width, height),
+                mips,
+            });
+            self.rebind();
+        }
+        let Some(backdrop) = &self.backdrop else {
+            return;
+        };
+        self.gpu.queue.write_texture(
+            backdrop.texture.as_image_copy(),
+            &pixels[..(width * height * 4) as usize],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: None,
+            },
+            extent(width, height, 1),
+        );
+        self.fill_mips(backdrop);
+    }
+
+    fn fill_mips(&self, backdrop: &BackdropTexture) {
+        let device = &self.gpu.device;
+        let view = |level: u32| {
+            backdrop.texture.create_view(&wgpu::TextureViewDescriptor {
+                base_mip_level: level,
+                mip_level_count: Some(1),
+                ..Default::default()
+            })
+        };
+        let mut encoder = device.create_command_encoder(&Default::default());
+        for level in 1..backdrop.mips {
+            let source = bind_views(device, &self.one_texture, &[&view(level - 1)]);
+            // The base group can't be used here: it binds the whole texture.
+            let base = base_bind_group(
+                device,
+                &self.base_layout,
+                &self.frame,
+                &self.sampler,
+                [&self.waves_view, &self.glyphs_view, &self.blank],
+            );
+            draw(&mut encoder, "mips", &view(level), None, |pass| {
+                pass.set_pipeline(&self.mip);
+                pass.set_bind_group(0, &base, &[]);
+                pass.set_bind_group(1, &source, &[]);
+                pass.draw(0..3, 0..1);
+            });
+        }
+        self.gpu.queue.submit([encoder.finish()]);
+    }
+
+    fn rebind(&mut self) {
+        let backdrop = self
+            .backdrop
+            .as_ref()
+            .map(|b| b.texture.create_view(&Default::default()));
+        self.base_bind = base_bind_group(
+            &self.gpu.device,
+            &self.base_layout,
+            &self.frame,
+            &self.sampler,
+            [
+                &self.waves_view,
+                &self.glyphs_view,
+                backdrop.as_ref().unwrap_or(&self.blank),
+            ],
+        );
+    }
+
+    fn make_targets(&self, width: u32, height: u32, logical: (f32, f32), quality: Quality) -> Targets {
+        let device = &self.gpu.device;
+        let target = |label: &str, w: u32, h: u32| {
+            device
+                .create_texture(&texture(label, extent(w.max(1), h.max(1), 1), 1, HDR, wgpu::TextureUsages::TEXTURE_BINDING
+                        | wgpu::TextureUsages::RENDER_ATTACHMENT))
+                .create_view(&Default::default())
+        };
+        let detail = match quality {
+            Quality::High => 1.25,
+            Quality::Balanced => 0.9,
+            Quality::Saver => 0.6,
+        };
+        let caustics_width = (logical.0 * detail) as u32;
+        let caustics_height = (logical.1 * detail) as u32;
+        let caustics = target("caustics", caustics_width, caustics_height);
+        let beams = [(); 2].map(|_| target("beams", caustics_width / 3, caustics_height / 3));
+        let scene = target("scene", width, height);
+        let blur: Vec<_> = (1..=BLUR_LEVELS as u32)
+            .map(|level| target("blur", width >> level, height >> level))
+            .collect();
+        let one = |view| bind_views(device, &self.one_texture, &[view]);
+        let mut shrink_binds = vec![one(&scene)];
+        shrink_binds.extend(blur[..BLUR_LEVELS - 1].iter().map(one));
+        Targets {
+            size: (width, height),
+            tank_bind: bind_views(device, &self.two_textures, &[&caustics, &beams[1]]),
+            beam_binds: [one(&caustics), one(&beams[0])],
+            shrink_binds,
+            grow_binds: blur.iter().map(one).collect(),
+            present_bind: bind_views(device, &self.two_textures, &[&scene, &blur[0]]),
+            caustics,
+            beams,
+            caustics_width: caustics_width.max(1),
+            scene,
+            blur,
+        }
+    }
+
+    fn upload(&self, sim: &Simulation, caustic_texel: f32) {
+        let queue = &self.gpu.queue;
+        let input = &sim.input;
+        let width = input.width.max(1.0);
+
+        // Waterline: front edge, back edge, slope.
+        let heights = sim.waves.heights();
+        let at = |ix: isize| heights[ix.clamp(0, COLUMNS as isize - 1) as usize];
+        let step = width / COLUMNS as f32;
+        let front = |ix: isize| at(ix) + sim.ambient((ix as f32 + 0.5) * step);
+        let mut row = Vec::with_capacity(COLUMNS * 4);
+        for ix in 0..COLUMNS as isize {
+            let x = (ix as f32 + 0.5) * step;
+            // The far edge moves less, and a little out of step.
+            let back = at(ix - 7) * 0.62 + sim.ambient(x * 0.93 + 71.0) * 0.6;
+            let slope = (front(ix + 1) - front(ix - 1)) / (2.0 * step);
+            row.extend([front(ix), back, slope, 0.0].map(f16::from_f32));
+        }
+        queue.write_texture(
+            self.waves.as_image_copy(),
+            bytemuck::cast_slice(&row),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(COLUMNS as u32 * 8),
+                rows_per_image: None,
+            },
+            extent(COLUMNS as u32, 1, 1),
+        );
+
+        let sprites: Vec<Sprite> = sim
+            .particles
+            .iter()
+            .map(|p| {
+                let speed = p.vx.hypot(p.vy);
+                let falling = matches!(p.kind, Kind::Drop | Kind::Spray);
+                // Fast drops blur into streaks, small ones the most.
+                let stretch = if falling {
+                    1.0 + (speed / 420.0).min(3.2) * (5.0 / (p.size + 0.8)).clamp(1.0, 3.4)
+                } else {
+                    1.0
+                };
+                Sprite {
+                    place: [p.x, p.y, p.size, p.opacity()],
+                    shape: [p.kind as u32 as f32, stretch, p.vy.atan2(p.vx), p.seed],
+                }
+            })
+            .collect();
+        queue.write_buffer(&self.sprites, 0, bytemuck::cast_slice(&sprites));
+
+        let look = &sim.look;
+        let color = |[r, g, b]: [f32; 3]| [r, g, b, 1.0];
+        let cover = self
+            .backdrop
+            .as_ref()
+            .map_or([1.0, 1.0, 0.0, 0.0], |b| cover(b.size, (width, input.height)));
+        let mut slots = [[0.0; 4]; SLOTS];
+        let mut slot_extra = [[0.0; 4]; SLOTS];
+        for (ix, slot) in sim.slots.iter().enumerate() {
+            slots[ix] = [slot.from as f32, slot.to as f32, slot.morph, slot.x.value];
+            slot_extra[ix] = [slot.opacity.value.clamp(0.0, 1.0), slot.rise, 0.0, 0.0];
+        }
+        let gauge = [
+            sim.gauge_x,
+            sim.waterline(sim.gauge_x) - sim.ambient(sim.gauge_x),
+            6.5,
+            sim.gauge_opacity.value.clamp(0.0, 1.0),
+        ];
+        let data = FrameData {
+            view: [width, input.height, input.scale, (sim.time % 600.0) as f32],
+            water: [
+                sim.level.value,
+                input.height * 0.46,
+                PERSPECTIVE,
+                1.0 - 0.45 * sim.frost.value,
+            ],
+            state: [sim.frost.value, sim.calm.value, sim.flash, look.light],
+            backdrop: cover,
+            backdrop_info: [
+                f32::from(self.backdrop.is_some()),
+                look.dim,
+                0.0,
+                0.42,
+            ],
+            drift: [sim.drift(0.05), sim.drift(0.12), sim.drift(0.31), sim.drift(0.9)],
+            phases: sim.phases,
+            air_top: color(look.air_top),
+            air_low: color(look.air_low),
+            shallow: color(look.shallow),
+            mid: color(look.mid),
+            deep: color(look.deep),
+            glow: color(look.glow),
+            ink: color(look.ink),
+            ink_wet: color(look.ink_wet),
+            scrim: color(look.scrim),
+            digits: [
+                sim.clock[0].value,
+                sim.clock[1].value,
+                sim.em(),
+                sim.clock_opacity.value.clamp(0.0, 1.0),
+            ],
+            gauge,
+            pointer: [0.0, 0.0, sim.pointer_presence.value, sim.grab.value],
+            misc: [caustic_texel, sim.rain.value.clamp(0.0, 1.0), sim.rain_time, 0.0],
+            slots,
+            slot_extra,
+        };
+        queue.write_buffer(&self.frame, 0, bytemuck::bytes_of(&data));
+    }
+
+    /// Draws one frame into `output`, `size` in device pixels.
+    pub fn render(&mut self, sim: &Simulation, output: &wgpu::TextureView, size: (u32, u32)) {
+        let (width, height) = (size.0.max(1), size.1.max(1));
+        let logical = (sim.input.width, sim.input.height);
+        if self.targets.as_ref().map(|t| t.size) != Some((width, height)) {
+            self.targets = Some(self.make_targets(width, height, logical, sim.input.quality));
+        }
+        let Some(targets) = &self.targets else {
+            return;
+        };
+        self.upload(sim, logical.0 / targets.caustics_width as f32);
+
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        let clear = Some(wgpu::Color::TRANSPARENT);
+        let fullscreen = |encoder: &mut wgpu::CommandEncoder,
+                          label: &str,
+                          pipeline: &wgpu::RenderPipeline,
+                          source: &wgpu::BindGroup,
+                          target: &wgpu::TextureView| {
+            draw(encoder, label, target, None, |pass| {
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, &self.base_bind, &[]);
+                pass.set_bind_group(1, source, &[]);
+                pass.draw(0..3, 0..1);
+            });
+        };
+
+        draw(&mut encoder, "caustics", &targets.caustics, clear, |pass| {
+            pass.set_pipeline(&self.caustics);
+            pass.set_bind_group(0, &self.base_bind, &[]);
+            pass.set_index_buffer(self.grid.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..GRID[0] * GRID[1] * 6, 0, 0..4);
+        });
+        for ix in 0..2 {
+            fullscreen(
+                &mut encoder,
+                "beams",
+                &self.beams[ix],
+                &targets.beam_binds[ix],
+                &targets.beams[ix],
+            );
+        }
+        draw(&mut encoder, "tank", &targets.scene, clear, |pass| {
+            pass.set_pipeline(&self.tank);
+            pass.set_bind_group(0, &self.base_bind, &[]);
+            pass.set_bind_group(1, &targets.tank_bind, &[]);
+            pass.draw(0..3, 0..1);
+            pass.set_pipeline(&self.particles);
+            pass.set_bind_group(1, &self.sprites_bind, &[]);
+            pass.draw(0..4, 0..sim.particles.len() as u32);
+        });
+        for level in 0..BLUR_LEVELS {
+            fullscreen(
+                &mut encoder,
+                "shrink",
+                &self.shrink,
+                &targets.shrink_binds[level],
+                &targets.blur[level],
+            );
+        }
+        for level in (1..BLUR_LEVELS).rev() {
+            fullscreen(
+                &mut encoder,
+                "grow",
+                &self.grow,
+                &targets.grow_binds[level],
+                &targets.blur[level - 1],
+            );
+        }
+        fullscreen(
+            &mut encoder,
+            "present",
+            &self.present,
+            &targets.present_bind,
+            output,
+        );
+        self.gpu.queue.submit([encoder.finish()]);
+    }
+}
+
+fn base_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    frame: &wgpu::Buffer,
+    sampler: &wgpu::Sampler,
+    [waves, glyphs, backdrop]: [&wgpu::TextureView; 3],
+) -> wgpu::BindGroup {
+    let view = |binding, view| wgpu::BindGroupEntry {
+        binding,
+        resource: wgpu::BindingResource::TextureView(view),
+    };
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("base"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: frame.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+            view(2, waves),
+            view(3, glyphs),
+            view(4, backdrop),
+        ],
+    })
+}
+
+fn draw(
+    encoder: &mut wgpu::CommandEncoder,
+    label: &str,
+    target: &wgpu::TextureView,
+    clear: Option<wgpu::Color>,
+    f: impl FnOnce(&mut wgpu::RenderPass<'_>),
+) {
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: target,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(clear.unwrap_or(wgpu::Color::BLACK)),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        ..Default::default()
+    });
+    f(&mut pass);
+}
+
+fn texture(
+    label: &str,
+    size: wgpu::Extent3d,
+    mip_level_count: u32,
+    format: wgpu::TextureFormat,
+    usage: wgpu::TextureUsages,
+) -> wgpu::TextureDescriptor<'_> {
+    wgpu::TextureDescriptor {
+        label: Some(label),
+        size,
+        mip_level_count,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    }
+}
+
+fn extent(width: u32, height: u32, layers: u32) -> wgpu::Extent3d {
+    wgpu::Extent3d {
+        width,
+        height,
+        depth_or_array_layers: layers,
+    }
+}
+
+fn grid_indices() -> Vec<u32> {
+    let [columns, rows] = GRID;
+    let mut indices = Vec::with_capacity((columns * rows * 6) as usize);
+    for row in 0..rows {
+        for column in 0..columns {
+            let a = row * (columns + 1) + column;
+            let (b, c) = (a + 1, a + columns + 1);
+            indices.extend([a, b, c, b, c + 1, c]);
+        }
+    }
+    indices
+}
+
+/// Texture coordinates that center an image and fill the window with it.
+fn cover(image: (u32, u32), window: (f32, f32)) -> [f32; 4] {
+    let image = image.0 as f32 / image.1.max(1) as f32;
+    let window = window.0 / window.1.max(1.0);
+    if image > window {
+        let share = window / image;
+        [share, 1.0, (1.0 - share) / 2.0, 0.0]
+    } else {
+        let share = image / window;
+        [1.0, share, 0.0, (1.0 - share) / 2.0]
+    }
+}
+
+/// Renders into memory instead of a window.
+pub struct Offscreen {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    readback: wgpu::Buffer,
+    size: (u32, u32),
+    stride: u32,
+}
+
+impl Offscreen {
+    pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
+
+    pub fn new(gpu: &Gpu, width: u32, height: u32) -> Self {
+        let (width, height) = (width.max(1), height.max(1));
+        let texture = gpu.device.create_texture(&texture("offscreen", extent(width, height, 1), 1, Self::FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC));
+        let stride = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
+            size: u64::from(stride * height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        Self {
+            view: texture.create_view(&Default::default()),
+            texture,
+            readback,
+            size: (width, height),
+            stride,
+        }
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    /// Draws a frame and returns it as tightly packed BGRA.
+    pub fn render(&self, renderer: &mut Renderer, sim: &Simulation) -> Option<Vec<u8>> {
+        renderer.render(sim, &self.view, self.size);
+        let gpu = renderer.gpu.clone();
+        let (width, height) = self.size;
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            self.texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &self.readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(self.stride),
+                    rows_per_image: None,
+                },
+            },
+            extent(width, height, 1),
+        );
+        gpu.queue.submit([encoder.finish()]);
+        self.readback.map_async(wgpu::MapMode::Read, .., |_| {});
+        gpu.device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
+        let pixels = {
+            let mapped = self.readback.get_mapped_range(..).ok()?;
+            let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+            for row in mapped.chunks(self.stride as usize) {
+                pixels.extend_from_slice(&row[..(width * 4) as usize]);
+            }
+            pixels
+        };
+        self.readback.unmap();
+        Some(pixels)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_data_matches_the_shader_layout() {
+        // Everything is a vec4, so the sizes only have to add up.
+        assert_eq!(size_of::<FrameData>() % 16, 0);
+        let module = naga_size("Frame");
+        assert_eq!(size_of::<FrameData>(), module);
+    }
+
+    fn naga_size(name: &str) -> usize {
+        let source = include_str!("shaders/common.wgsl");
+        let body = source
+            .split_once(&format!("struct {name} {{"))
+            .and_then(|(_, rest)| rest.split_once("};"))
+            .map(|(body, _)| body)
+            .expect("struct exists");
+        body.lines()
+            .filter_map(|line| line.split("//").next())
+            .filter(|line| line.contains(':'))
+            .map(|line| {
+                let count = line
+                    .split_once(", ")
+                    .and_then(|(_, rest)| rest.split_once('>'))
+                    .and_then(|(n, _)| n.trim().parse::<usize>().ok())
+                    .unwrap_or(1);
+                count * 16
+            })
+            .sum()
+    }
+
+    #[test]
+    fn backgrounds_cover_the_window() {
+        // A wide image loses its sides, a tall one its top and bottom.
+        assert_eq!(cover((2000, 1000), (1000.0, 1000.0)), [0.5, 1.0, 0.25, 0.0]);
+        assert_eq!(cover((1000, 2000), (1000.0, 1000.0)), [1.0, 0.5, 0.0, 0.25]);
+        assert_eq!(cover((1500, 1000), (1500.0, 1000.0)), [1.0, 1.0, 0.0, 0.0]);
+    }
+}

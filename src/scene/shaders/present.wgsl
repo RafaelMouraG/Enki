@@ -1,0 +1,33 @@
+// Last pass: softens the scene behind other pages, adds a trace of glow and
+// grain, and encodes for the display.
+
+@group(1) @binding(0) var scene: texture_2d<f32>;
+@group(1) @binding(1) var blurred: texture_2d<f32>;
+
+fn encode(c: vec3f) -> vec3f {
+    let low = c * 12.92;
+    let high = 1.055 * pow(max(c, vec3f(0.0)), vec3f(1.0 / 2.4)) - 0.055;
+    return select(high, low, c <= vec3f(0.0031308));
+}
+
+// Leaves everything below 0.75 alone and rolls highlights off smoothly.
+fn shoulder(c: vec3f) -> vec3f {
+    let knee = 0.75;
+    let over = max(c - knee, vec3f(0.0)) / (1.0 - knee);
+    return min(c, vec3f(knee)) + (1.0 - knee) * over / (1.0 + over);
+}
+
+@fragment
+fn present(in: Screen) -> @location(0) vec4f {
+    let uv = in.p / f.view.xy;
+    let sharp = textureSampleLevel(scene, clamped, uv, 0.0).rgb;
+    let soft = textureSampleLevel(blurred, clamped, uv, 0.0).rgb;
+    let calm = f.state.y;
+    var c = mix(sharp, soft, max(calm * 0.94, 0.035 * (1.0 - f.state.w)));
+    let quiet = mix(f.scrim.rgb, f.air_low.rgb, 0.5);
+    c = mix(c, mix(quiet, c, 0.62), calm);
+    c = encode(shoulder(c));
+    let grain = hash21(in.clip.xy + fract(f.view.w) * 61.0) - 0.5;
+    c += grain * mix(1.6, 1.2, f.state.w) / 255.0;
+    return vec4f(c, 1.0);
+}

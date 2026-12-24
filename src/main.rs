@@ -1,9 +1,14 @@
 mod actions;
 mod assets;
+mod color;
+#[cfg(debug_assertions)]
+mod debug;
 mod media;
+mod motion;
 mod native;
 mod notify;
 mod paths;
+mod scene;
 mod settings;
 mod state;
 mod store;
@@ -33,6 +38,24 @@ struct Windows {
 }
 
 impl Global for Windows {}
+
+#[cfg(debug_assertions)]
+pub fn main_window_handle(cx: &App) -> Option<gpui::AnyWindowHandle> {
+    cx.global::<Windows>().main.map(Into::into)
+}
+
+#[cfg(debug_assertions)]
+pub fn mini_window_handle(cx: &App) -> Option<gpui::AnyWindowHandle> {
+    cx.global::<Windows>().mini.map(Into::into)
+}
+
+/// Debug scripts run in the background instead of taking the keyboard.
+fn takes_focus() -> bool {
+    #[cfg(debug_assertions)]
+    return !debug::quiet();
+    #[cfg(not(debug_assertions))]
+    true
+}
 
 fn background_appearance(cx: &App) -> WindowBackgroundAppearance {
     if Theme::get(cx).native_backdrop {
@@ -71,7 +94,7 @@ fn open_main_window(cx: &mut App) -> Option<WindowHandle<RootView>> {
         window_min_size: Some(size(px(640.), px(500.))),
         window_decorations: Some(WindowDecorations::Client),
         app_id: Some("enki".into()),
-        focus: true,
+        focus: takes_focus(),
         show: true,
         ..Default::default()
     };
@@ -189,6 +212,10 @@ pub fn sync_mini_window(cx: &mut App) {
 fn main() {
     // GPUI reports GPU and platform problems through `log`; RUST_LOG=info shows more.
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    #[cfg(debug_assertions)]
+    if debug::render_scene() {
+        return;
+    }
     let app = Application::new().with_assets(Assets);
     app.on_reopen(show_main_window);
     app.run(|cx: &mut App| {
@@ -201,6 +228,8 @@ fn main() {
         if std::env::var("ENKI_DEBUG_MINI").is_ok() {
             toggle_mini_window(cx);
         }
+        #[cfg(debug_assertions)]
+        debug::run_script(cx);
         cx.on_window_closed(|cx| {
             // Without the tray there's no way back once every window is gone.
             let menu_bar = state::model(cx).read(cx).settings.menu_bar;
@@ -209,6 +238,8 @@ fn main() {
             }
         })
         .detach();
-        cx.activate(true);
+        if takes_focus() {
+            cx.activate(true);
+        }
     });
 }

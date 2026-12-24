@@ -127,6 +127,11 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
             let width = clock_width(&clock_text) * cap;
             let done = cycle.0 as f32 - if phase == Phase::Focus { 1. } else { 0. };
             let poured = if phase == Phase::Focus { progress } else { 0. };
+            let drop_color = if phase.is_break() {
+                theme.rest
+            } else {
+                theme.accent_text
+            };
             let status = div()
                 .relative()
                 .flex()
@@ -144,7 +149,7 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
                     }
                 })
                 .when(cycle.1 <= 8, |d| {
-                    d.child(drops(cycle.1, done + poured, 14., color, theme))
+                    d.child(drops(cycle.1, done + poured, 14., drop_color, theme))
                 })
                 .child(
                     div()

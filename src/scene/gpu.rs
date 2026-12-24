@@ -37,7 +37,6 @@ pub struct Gpu {
     /// Makes surfaces for windows, which only macOS uses.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub instance: wgpu::Instance,
-    pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
 }
@@ -62,6 +61,8 @@ impl Gpu {
             power_preference: wgpu::PowerPreference::LowPower,
             ..Default::default()
         }))?;
+        let info = adapter.get_info();
+        log::info!("water drawn by {} ({:?})", info.name, info.backend);
         let limits = wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits());
         let (device, queue) =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -73,7 +74,6 @@ impl Gpu {
         device.on_uncaptured_error(Arc::new(|err| log::error!("scene: {err}")));
         Ok(Gpu {
             instance,
-            adapter,
             device,
             queue,
         })

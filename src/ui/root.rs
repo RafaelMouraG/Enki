@@ -504,7 +504,7 @@ impl RootView {
             .text_color(theme.text)
             .opacity(shown)
             .top(px(5. * (1. - shown)))
-            .child(icon(glyph).text_color(theme.accent))
+            .child(icon(glyph).text_color(theme.accent_text))
             .child(div().min_w_0().ellipsis_child(title))
             .into_any_element()
     }

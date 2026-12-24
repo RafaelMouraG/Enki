@@ -175,7 +175,7 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
     let (glyph, color) = if today_stat.pomodoros >= goal {
         (Icon::Check, theme.text)
     } else {
-        (Icon::Drop, theme.accent)
+        (Icon::Drop, theme.accent_text)
     };
     let t_today = tile("Hoje", glyph, color, Some(water), theme)
         .child(count_up(
@@ -220,7 +220,7 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
                 .gap(px(3.))
                 .children(week.iter().map(|(_, day)| {
                     let level = if day.pomodoros > 0 { 1. } else { 0. };
-                    drop(14., level, theme.accent, outline)
+                    drop(14., level, theme.accent_text, outline)
                 })),
         );
     let t_record = tile("Recorde", Icon::Trophy, gpui::rgb(0xf2c14e).into(), None, theme)
@@ -520,7 +520,7 @@ fn recent_sessions_card(
                 .child(drop(
                     20.,
                     if session.completed { 1. } else { 0.5 },
-                    theme.accent,
+                    theme.accent_text,
                     outline,
                 ))
                 .child(

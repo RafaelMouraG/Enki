@@ -48,7 +48,6 @@ pub fn render_scene() -> bool {
         eprintln!("enki debug: no GPU");
         return true;
     };
-    eprintln!("enki debug: {:?}", gpu.adapter.get_info().name);
     let mut renderer = Renderer::new(gpu.clone(), Offscreen::FORMAT);
     shots.by_ref().for_each(|shot| {
         let mut words = shot.split_whitespace();

@@ -104,7 +104,7 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
                 .text_size(px(12.5))
                 .font(crate::theme::tabular_font())
                 .text_color(if new_estimate > 1 {
-                    theme.accent_text
+                    theme.text
                 } else {
                     theme.text_muted
                 })
@@ -384,7 +384,7 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
                 .font_weight(FontWeight::MEDIUM)
                 .map(|d| {
                     if selected {
-                        d.bg(theme.accent_soft).text_color(theme.accent_text)
+                        d.bg(theme.accent_soft).text_color(theme.text)
                     } else {
                         d.text_color(theme.text_muted)
                             .hover(move |s| s.bg(hover_bg))
@@ -417,7 +417,7 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
                 .bg(theme.accent_soft)
                 .text_size(px(12.5))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.accent_text)
+                .text_color(theme.text)
                 .child(icon_sized(Icon::Target, px(13.), theme.accent_text))
                 .when(!compact, |d| d.child("Em foco"))
         });

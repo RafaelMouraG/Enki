@@ -4,7 +4,10 @@
 use gpui::{px, rgb, App, BoxShadow, Font, FontFeatures, FontWeight, Global, Hsla, Pixels, Rgba};
 use std::sync::Arc;
 
-use crate::settings::{ColorScheme, Glass, Settings};
+use crate::{
+    color::Oklch,
+    settings::{ColorScheme, Glass, Settings},
+};
 
 #[derive(Clone, Debug)]
 pub struct Theme {
@@ -39,6 +42,8 @@ pub struct Theme {
     pub accent_soft: Hsla,
     /// Accent tuned for text/links on the window background.
     pub accent_text: Hsla,
+    /// Water or an image shows through the pages.
+    pub over_image: bool,
     pub on_accent: Hsla,
     /// Breaks use a calmer color than focus.
     pub rest: Hsla,
@@ -164,7 +169,8 @@ impl Theme {
                 text_faint: quiet(0x6c737b, 0.58),
                 accent,
                 accent_soft: with_alpha(accent, 0.16),
-                accent_text: lighten(accent, 0.08),
+                accent_text: accent_ink(accent, true, over_image),
+                over_image,
                 on_accent: on_color(accent),
                 rest: rgb(0x6fd3a0).into(),
                 danger: rgb(0xf0625d).into(),
@@ -188,7 +194,6 @@ impl Theme {
                 (false, true) => 0.7,
                 (false, false) => 1.0,
             };
-            let accent_text = darken_for_light(accent);
             Theme {
                 is_dark,
                 reduce_motion: settings.reduce_motion,
@@ -219,7 +224,8 @@ impl Theme {
                 text_faint: quiet(0x99a0a8, 0.55),
                 accent,
                 accent_soft: with_alpha(accent, 0.14),
-                accent_text,
+                accent_text: accent_ink(accent, false, over_image),
+                over_image,
                 on_accent: on_color(accent),
                 rest: rgb(0x2fa86c).into(),
                 danger: rgb(0xd9443f).into(),
@@ -246,11 +252,7 @@ impl Theme {
         Self {
             accent,
             accent_soft: with_alpha(accent, self.accent_soft.a),
-            accent_text: if self.is_dark {
-                lighten(accent, 0.08)
-            } else {
-                darken_for_light(accent)
-            },
+            accent_text: accent_ink(accent, self.is_dark, self.over_image),
             on_accent: on_color(accent),
             ..self.clone()
         }
@@ -350,6 +352,26 @@ pub fn mix_hsla(a: Hsla, b: Hsla, amount: f32) -> Hsla {
     out
 }
 
+/// The accent for text and small symbols. Water and images are often of the same
+/// hue, so over them it keeps its distance in lightness.
+fn accent_ink(accent: Hsla, is_dark: bool, over_image: bool) -> Hsla {
+    let ink = if is_dark {
+        lighten(accent, 0.08)
+    } else {
+        darken_for_light(accent)
+    };
+    if !over_image {
+        return ink;
+    }
+    let ink = Oklch::from(ink);
+    let l = if is_dark {
+        ink.l.max(0.84)
+    } else {
+        ink.l.min(0.42)
+    };
+    Oklch { l, ..ink }.hsla()
+}
+
 fn lighten(mut c: Hsla, by: f32) -> Hsla {
     c.l = (c.l + by).min(0.95);
     c
@@ -397,4 +419,34 @@ fn accent_from_wallpaper(tint: Rgba, is_dark: bool) -> Rgba {
 
 pub fn sidebar_width() -> Pixels {
     px(260.)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{color::srgb_to_linear, settings::Accent};
+
+    /// WCAG contrast ratio.
+    fn contrast(a: Hsla, b: Hsla) -> f32 {
+        let luminance = |c: Hsla| {
+            let c = c.to_rgb();
+            let [r, g, b] = [c.r, c.g, c.b].map(srgb_to_linear);
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        };
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn accent_ink_reads_over_water_of_its_own_color() {
+        for accent in Accent::ALL {
+            let color = rgb(accent.rgb());
+            for (is_dark, page) in [(true, 0x14181d), (false, 0xffffff)] {
+                let water = mix(rgb(page), color, 0.5).into();
+                let ink = accent_ink(color.into(), is_dark, true);
+                let ratio = contrast(ink, water);
+                assert!(ratio >= 3.0, "{accent:?}, dark {is_dark}: {ratio:.1}");
+            }
+        }
+    }
 }

@@ -259,7 +259,7 @@ fn main_nav(view: &mut RootView, window: &mut Window, cx: &mut Context<RootView>
             let track = hover_track(row_id.clone(), theme.reduce_motion, window, cx);
             let hover_bg = mix_hsla(theme.surface_hover, theme.accent_soft, 0.3);
             let rest_bg = with_alpha(hover_bg, 0.0);
-            let accent = theme.accent;
+            let accent = theme.accent_text;
             let text = theme.text;
             let muted = theme.text_muted;
             let faint = theme.text_faint;

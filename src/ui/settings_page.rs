@@ -408,7 +408,7 @@ fn scheme_tile(
                 .gap(px(6.))
                 .text_size(px(14.))
                 .text_color(if selected {
-                    theme.accent_text
+                    theme.text
                 } else {
                     theme.text_muted
                 })

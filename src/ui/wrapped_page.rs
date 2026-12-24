@@ -421,7 +421,7 @@ fn top_tracks_card(tracks: &[TopTrack], theme: &Theme) -> AnyElement {
                         .flex()
                         .items_center()
                         .gap(px(10.))
-                        .child(rank_badge(ix + 1, theme.accent, theme))
+                        .child(rank_badge(ix + 1, theme.accent_text, theme))
                         .child(album_thumb(
                             track.art_path.as_deref(),
                             36.,
@@ -474,7 +474,7 @@ fn top_tracks_card(tracks: &[TopTrack], theme: &Theme) -> AnyElement {
                                 ),
                         ),
                 )
-                .child(progress_bar(ratio, theme.accent, theme))
+                .child(progress_bar(ratio, theme.accent_text, theme))
         }))
         .into_any_element()
 }
@@ -513,7 +513,7 @@ fn top_artists_card(artists: &[TopArtist], theme: &Theme) -> AnyElement {
                         .flex()
                         .items_center()
                         .gap(px(10.))
-                        .child(rank_badge(ix + 1, theme.accent, theme))
+                        .child(rank_badge(ix + 1, theme.accent_text, theme))
                         .child(artist_avatar(
                             &artist.artist,
                             artist.art_path.as_deref(),
@@ -561,7 +561,7 @@ fn top_artists_card(artists: &[TopArtist], theme: &Theme) -> AnyElement {
                                 ),
                         ),
                 )
-                .child(progress_bar(ratio, theme.accent, theme))
+                .child(progress_bar(ratio, theme.accent_text, theme))
         }))
         .into_any_element()
 }

@@ -451,6 +451,9 @@ fn perform(shared: &Shared, output: Output) -> anyhow::Result<()> {
     let mut stepped = opened;
     // When the next frame is due; `None` while nothing moves.
     let mut due = Some(stepped);
+    // Glow and blur show what the frame before left, so the last frame before a
+    // rest is drawn twice.
+    let mut caught_up = false;
     loop {
         let (input, events, wall) = {
             let mut mailbox = shared.lock();
@@ -476,7 +479,7 @@ fn perform(shared: &Shared, output: Output) -> anyhow::Result<()> {
                     }
                 }
             }
-            mailbox.fresh = false;
+            caught_up &= !std::mem::take(&mut mailbox.fresh);
             (
                 mailbox.input,
                 std::mem::take(&mut mailbox.events),
@@ -507,7 +510,14 @@ fn perform(shared: &Shared, output: Output) -> anyhow::Result<()> {
             // Counting from when this frame was due keeps an even rhythm.
             let on_time = now.saturating_duration_since(was_due) < pace;
             let base = if on_time { was_due } else { now };
-            due = next_frame(&sim, now).map(|at| at.max(base + pace));
+            let next = if sim.resting() && !caught_up {
+                caught_up = true;
+                Some(now)
+            } else {
+                caught_up &= sim.resting();
+                next_frame(&sim, now)
+            };
+            due = next.map(|at| at.max(base + pace));
             // An animated background changes along with moving water.
             if let Some(at) = hanging.turns_at.filter(|_| sim.resting()) {
                 due = Some(due.map_or(at, |due| due.min(at)));

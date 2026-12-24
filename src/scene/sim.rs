@@ -333,7 +333,7 @@ impl Simulation {
 
     /// True while something still has to be drawn moving.
     pub fn animating(&self) -> bool {
-        self.changing() || self.digits_turning()
+        self.changing() || self.digits_turning() || !self.level.settled(0.05)
     }
 
     /// Digits are melting into others, or making room for them.
@@ -342,11 +342,10 @@ impl Simulation {
         self.clock_opacity.value >= 0.01 && !self.slots.iter().all(still)
     }
 
-    /// Anything but the digits is on its way somewhere.
+    /// Anything but the digits and the level is on its way somewhere.
     fn changing(&self) -> bool {
         let clock_moving = self.clock.iter().any(|s| !s.settled(0.05));
-        !(self.level.settled(0.05)
-            && self.frost.settled(0.002)
+        !(self.frost.settled(0.002)
             && self.calm.settled(0.002)
             && self.clock_opacity.settled(0.002)
             && self.gauge_opacity.settled(0.002)
@@ -360,10 +359,13 @@ impl Simulation {
     }
 
     /// Something quick is going on. The rest of the time the water only sways and
-    /// a digit turns every second, which look the same with fewer frames.
+    /// follows the timer, a hair behind, and a digit turns every second. That looks
+    /// the same with fewer frames.
     pub fn lively(&self) -> bool {
         let falling = |p: &Particle| matches!(p.kind, Kind::Drop | Kind::Spray);
         self.changing()
+            || self.grab.value > 0.5
+            || (self.level.value - self.level.target).abs() > 2.0
             || self.rain.value > 0.02
             || self.waves.energy() > 9.0
             || self.particles.iter().any(falling)
@@ -801,6 +803,32 @@ mod tests {
         };
         assert!(lag_after(true) < 6.0);
         assert!(lag_after(false) > 30.0);
+    }
+
+    #[test]
+    fn following_the_timer_takes_few_frames() {
+        let quick_frames = |sim: &mut Simulation| {
+            (0..600)
+                .filter(|_| {
+                    run(sim, 0.017);
+                    sim.lively()
+                })
+                .count()
+        };
+        let mut running = input(ClockState::Running, false);
+        let mut sim = Simulation::new(running);
+        run(&mut sim, 5.0);
+        let quick = quick_frames(&mut sim);
+        assert!(quick < 300, "only a drip now and then, not {quick} of 600");
+        // A hand on the float has to feel attached to it.
+        running.gauge = Some(GaugeBox {
+            x: 1040.0,
+            grabbed: true,
+            held: true,
+        });
+        sim.update(running);
+        run(&mut sim, 1.0);
+        assert_eq!(quick_frames(&mut sim), 600);
     }
 
     #[test]

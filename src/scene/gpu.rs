@@ -8,7 +8,8 @@
 //!
 //! Everything in `soften` fits in one compute pass. That matters: on Metal, wgpu
 //! spends two command buffers on every pass, and those cost more CPU time than
-//! everything else here put together.
+//! everything else here put together. For the same reason data travels in the
+//! frame's own commands, through buffers that are used over and over.
 
 use std::{
     cell::Cell,
@@ -17,7 +18,7 @@ use std::{
 
 use bytemuck::{Pod, Zeroable};
 use half::f16;
-use wgpu::util::DeviceExt as _;
+use wgpu::util::{DeviceExt as _, StagingBelt};
 
 use super::{
     glyphs,
@@ -31,6 +32,9 @@ const GRIDS: [[u32; 2]; 3] = [[208, 150], [140, 100], [84, 40]];
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const BACKDROP: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8UnormSrgb;
 const BLUR_LEVELS: usize = 5;
+/// Smaller levels of the background that a reflection in the water needs. Only a
+/// background on its way in or out gets softer than that.
+const REFLECTED_LEVELS: usize = 3;
 /// Rays bunch up into slivers thinner than a pixel.
 const LIGHT_SAMPLES: u32 = 4;
 /// The water in front of the wall, as a share of the distance to it.
@@ -221,6 +225,12 @@ pub struct Renderer {
     present: wgpu::RenderPipeline,
     targets: Option<Targets>,
     frames: u32,
+    /// Carries what changes in every frame.
+    data: StagingBelt,
+    /// Carries the pictures of an animated background.
+    pictures: StagingBelt,
+    /// Commands the next frame starts with.
+    waiting: Option<wgpu::CommandEncoder>,
 }
 
 /// Passes that use the shared bindings.
@@ -524,6 +534,9 @@ impl Renderer {
             present,
             targets: None,
             frames: 0,
+            data: StagingBelt::new(gpu.device.clone(), 32 << 10),
+            pictures: StagingBelt::new(gpu.device.clone(), 1),
+            waiting: None,
             gpu,
         }
     }
@@ -535,6 +548,9 @@ impl Renderer {
     /// Keeps the current background around, to blend it into the next one.
     pub fn retire_backdrop(&mut self) {
         self.leaving = self.backdrop.take();
+        // A picture that wasn't drawn yet still needs its buffer unmapped.
+        self.pictures.finish();
+        self.pictures = StagingBelt::new(self.gpu.device.clone(), 1);
     }
 
     pub fn set_backdrop(&mut self, backdrop: Backdrop) {
@@ -552,7 +568,14 @@ impl Renderer {
         if width == 0 || height == 0 || pixels.len() < (width * height * 4) as usize {
             return;
         }
-        if self.backdrop.as_ref().map(|b| b.size) != Some((width, height)) {
+        let pixels = &pixels[..(width * height * 4) as usize];
+        if let Some(backdrop) = self.backdrop.as_ref().filter(|b| b.size == (width, height)) {
+            // While nothing is drawn, pictures would only pile up.
+            if !backdrop.stale.replace(true) {
+                let commands = self.waiting.get_or_insert_with(|| commands(&self.gpu));
+                send_pixels(&mut self.pictures, commands, &backdrop.texture, width * 4, pixels);
+            }
+        } else {
             let levels = (width.max(height).ilog2() + 1).min(7);
             let texture = self.gpu.device.create_texture(&texture("backdrop", extent(width, height, 1), levels, BACKDROP, wgpu::TextureUsages::TEXTURE_BINDING
                     | wgpu::TextureUsages::COPY_DST
@@ -565,6 +588,17 @@ impl Renderer {
                 })
             };
             let source = |level| bind_views(&self.gpu.device, &self.one_texture, &[&view(level)]);
+            // Most backgrounds never change, so this one gets no buffer to keep.
+            self.gpu.queue.write_texture(
+                texture.as_image_copy(),
+                pixels,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(width * 4),
+                    rows_per_image: None,
+                },
+                extent(width, height, 1),
+            );
             self.backdrop = Some(BackdropTexture {
                 mips: (1..levels).map(|n| (view(n), source(n - 1))).collect(),
                 texture,
@@ -573,24 +607,15 @@ impl Renderer {
             });
             self.rebind();
         }
-        let Some(backdrop) = &self.backdrop else {
-            return;
-        };
-        self.gpu.queue.write_texture(
-            backdrop.texture.as_image_copy(),
-            &pixels[..(width * height * 4) as usize],
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(width * 4),
-                rows_per_image: None,
-            },
-            extent(width, height, 1),
-        );
-        backdrop.stale.set(true);
     }
 
-    fn fill_mips(&self, encoder: &mut wgpu::CommandEncoder, backdrop: &BackdropTexture) {
-        for (level, source) in &backdrop.mips {
+    fn fill_mips(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        backdrop: &BackdropTexture,
+        levels: usize,
+    ) {
+        for (level, source) in backdrop.mips.iter().take(levels) {
             draw(encoder, "mips", (level, None), |pass| {
                 pass.set_pipeline(&self.mip);
                 // The usual base group binds the whole picture.
@@ -685,8 +710,13 @@ impl Renderer {
         }
     }
 
-    fn upload(&self, sim: &Simulation, caustic_texel: f32, grid: [u32; 2]) {
-        let queue = &self.gpu.queue;
+    fn upload(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        sim: &Simulation,
+        caustic_texel: f32,
+        grid: [u32; 2],
+    ) {
         let input = &sim.input;
         let width = input.width.max(1.0);
 
@@ -707,16 +737,8 @@ impl Renderer {
             let slope = (after - before) / (2.0 * step);
             row.extend([front, back, slope, 0.0].map(f16::from_f32));
         }
-        queue.write_texture(
-            self.waves.as_image_copy(),
-            bytemuck::cast_slice(&row),
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(COLUMNS as u32 * 8),
-                rows_per_image: None,
-            },
-            extent(COLUMNS as u32, 1, 1),
-        );
+        let row = bytemuck::cast_slice(&row);
+        send_pixels(&mut self.data, encoder, &self.waves, COLUMNS as u32 * 8, row);
 
         let sprites: Vec<Sprite> = sim
             .particles
@@ -736,7 +758,7 @@ impl Renderer {
                 }
             })
             .collect();
-        queue.write_buffer(&self.sprites, 0, bytemuck::cast_slice(&sprites));
+        send(&mut self.data, encoder, &self.sprites, bytemuck::cast_slice(&sprites));
 
         let look = &sim.look;
         let color = |[r, g, b]: [f32; 3]| [r, g, b, 1.0];
@@ -812,7 +834,7 @@ impl Renderer {
             slots,
             slot_extra,
         };
-        queue.write_buffer(&self.frame, 0, bytemuck::bytes_of(&data));
+        send(&mut self.data, encoder, &self.frame, bytemuck::bytes_of(&data));
     }
 
     /// Draws one frame into `output`, `size` in device pixels.
@@ -830,20 +852,22 @@ impl Renderer {
             self.targets = Some(self.make_targets(width, height, logical, quality));
         }
         self.frames = self.frames.wrapping_add(1);
-        let Some(targets) = &self.targets else {
-            return;
-        };
         let grid = match quality {
             _ if logical.0 < 480.0 => 2,
             Quality::Saver => 1,
             _ => 0,
         };
-        self.upload(sim, logical.0 / targets.caustics_width as f32, GRIDS[grid]);
-
-        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        let mut encoder = self.waiting.take().unwrap_or_else(|| commands(&self.gpu));
+        let rays_across = self.targets.as_ref().map_or(1, |t| t.caustics_width);
+        self.upload(&mut encoder, sim, logical.0 / rays_across as f32, GRIDS[grid]);
+        let Some(targets) = &self.targets else {
+            return;
+        };
+        let hung = sim.wall_fade.value > 0.999;
+        let levels = if hung { REFLECTED_LEVELS } else { usize::MAX };
         for picture in [&self.backdrop, &self.leaving].into_iter().flatten() {
             if picture.stale.take() {
-                self.fill_mips(&mut encoder, picture);
+                self.fill_mips(&mut encoder, picture, levels);
             }
         }
         // On the timer the blur is only a trace of glow: now and then is enough.
@@ -879,6 +903,8 @@ impl Renderer {
             pass.set_bind_group(1, &targets.present_bind, &[]);
             pass.draw(0..3, 0..1);
         });
+        self.data.finish_and_recall_on_submit(&encoder);
+        self.pictures.finish_and_recall_on_submit(&encoder);
         self.gpu.queue.submit([encoder.finish()]);
     }
 
@@ -903,6 +929,60 @@ impl Renderer {
             targets.grow.iter().for_each(|smear| run(&self.grow, smear));
         }
     }
+}
+
+fn commands(gpu: &Gpu) -> wgpu::CommandEncoder {
+    gpu.device.create_command_encoder(&Default::default())
+}
+
+/// Copies `bytes` to the start of a buffer.
+fn send(
+    belt: &mut StagingBelt,
+    encoder: &mut wgpu::CommandEncoder,
+    buffer: &wgpu::Buffer,
+    bytes: &[u8],
+) {
+    if let Some(size) = wgpu::BufferSize::new(bytes.len() as u64) {
+        belt.write_buffer(encoder, buffer, 0, size).copy_from_slice(bytes);
+    }
+}
+
+/// Fills a texture with tightly packed pixels, `row` bytes in each line.
+fn send_pixels(
+    belt: &mut StagingBelt,
+    encoder: &mut wgpu::CommandEncoder,
+    texture: &wgpu::Texture,
+    row: u32,
+    pixels: &[u8],
+) {
+    let size = texture.size();
+    let stride = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let bytes = wgpu::BufferSize::new(u64::from(stride) * u64::from(size.height));
+    let align = wgpu::BufferSize::new(u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT));
+    let (Some(bytes), Some(align)) = (bytes, align) else {
+        return;
+    };
+    let room = belt.allocate(bytes, align);
+    let Ok(mut mapped) = room.get_mapped_range_mut() else {
+        return;
+    };
+    for (ix, line) in pixels.chunks_exact(row as usize).enumerate() {
+        let start = ix * stride as usize;
+        mapped.slice(start..start + line.len()).copy_from_slice(line);
+    }
+    drop(mapped);
+    encoder.copy_buffer_to_texture(
+        wgpu::TexelCopyBufferInfo {
+            buffer: room.buffer(),
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: room.offset(),
+                bytes_per_row: Some(stride),
+                rows_per_image: None,
+            },
+        },
+        texture.as_image_copy(),
+        size,
+    );
 }
 
 fn base_bind_group(
@@ -1132,6 +1212,54 @@ mod tests {
         for name in ["caustics", "beams", "water", "particles", "blur", "present"] {
             check(name, format!("{common}\n{}", shader(name)));
         }
+    }
+
+    #[test]
+    fn an_animated_background_changes() {
+        // Machines that only emulate a GPU skip this one.
+        let Some(gpu) = Gpu::get() else {
+            return;
+        };
+        let errors = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let screen = Offscreen::new(&gpu, 300, 200);
+        let mut renderer = Renderer::new(gpu.clone(), Offscreen::FORMAT);
+        let mut sim = Simulation::new(crate::scene::SceneInput {
+            width: 300.0,
+            height: 200.0,
+            ..Default::default()
+        });
+        for _ in 0..240 {
+            sim.step(1.0 / 60.0, sim.input.now);
+        }
+        // Lines of 101 pixels need padding on their way to the GPU.
+        let hang = |renderer: &mut Renderer, shade: u8| {
+            renderer.set_backdrop(Backdrop::Image {
+                bgra: &[shade; 101 * 40 * 4],
+                width: 101,
+                height: 40,
+            })
+        };
+        // How bright the first few lines are: wall, above the water.
+        let brightness = |renderer: &mut Renderer| {
+            let pixels = screen.render(renderer, &sim).expect("a frame");
+            pixels[..300 * 4 * 8].iter().map(|v| u32::from(*v)).sum::<u32>() / (300 * 4 * 8)
+        };
+        hang(&mut renderer, 255);
+        let light = brightness(&mut renderer);
+        for _ in 0..5 {
+            hang(&mut renderer, 0);
+            let dark = brightness(&mut renderer);
+            assert!(dark + 20 < light, "black after white: {dark}, {light}");
+            hang(&mut renderer, 255);
+            assert_eq!(brightness(&mut renderer), light);
+        }
+        // One nobody saw doesn't get in the way of the next background.
+        hang(&mut renderer, 0);
+        renderer.retire_backdrop();
+        renderer.set_backdrop(Backdrop::Plain);
+        brightness(&mut renderer);
+        let error = pollster::block_on(errors.pop());
+        assert!(error.is_none(), "{error:?}");
     }
 
     #[test]

@@ -248,15 +248,26 @@ fn shape_ellipsis_line(
     if text.is_empty() {
         return ShapedLine::default();
     }
+    let whole = |window: &mut Window| {
+        let run = text_style.to_run(text.len());
+        window
+            .text_system()
+            .shape_line(text.clone(), font_size, &[run], None)
+    };
     let display_text = match max_width {
         Some(width) if width <= px(0.) => SharedString::default(),
         Some(width) => {
+            // The wrapper adds up single characters. Kerned, the line may well fit.
+            let line = whole(window);
+            if line.width <= width + px(0.5) {
+                return line;
+            }
             let mut line_wrapper = cx.text_system().line_wrapper(text_style.font(), font_size);
             // Fresh single run every pass so repeated Taffy measurements never corrupt run lengths.
             let mut scratch_runs = vec![text_style.to_run(text.len())];
             line_wrapper.truncate_line(text.clone(), width, "…", &mut scratch_runs)
         }
-        None => text.clone(),
+        None => return whole(window),
     };
     if display_text.is_empty() {
         return ShapedLine::default();

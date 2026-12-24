@@ -411,7 +411,7 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
         .flex_col()
         .items_center()
         .size_full()
-        .px(px(pad_x))
+        .px(px(pad_x) + view.margin())
         .pb(px(10.))
         .overflow_y_scroll()
         .child(

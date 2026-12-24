@@ -28,7 +28,9 @@ use crate::{
     ui::{
         components::StyledExt as _,
         components::{ease_out_cubic, icon, icon_button, icon_sized, WindowDrag},
-        on_model, settings_page, sidebar, stats_page, tasks_page,
+        on_model, settings_page,
+        sidebar::{self, Rail, RAIL_SPACE},
+        stats_page, tasks_page,
         text_input::{TextInput, TextInputEvent},
         timer_page,
         water::{self, Tide, Water},
@@ -38,8 +40,10 @@ use crate::{
 };
 
 pub const TITLEBAR_HEIGHT: f32 = 52.;
-/// Room left for the macOS traffic lights.
-pub const TRAFFIC_LIGHTS_WIDTH: f32 = 84.;
+/// Where the button for the sidebar is, open or not; on macOS that's next to the
+/// traffic lights.
+const TOGGLE_X: f32 = if cfg!(target_os = "macos") { 84. } else { 20. };
+const TOGGLE_SIZE: f32 = 30.;
 /// Corner radius of floating client-decorated windows (Linux Wayland/X11).
 const WINDOW_RADIUS: Pixels = px(12.);
 /// Transparent outer margin for the drop shadow and resize grips on Linux CSD.
@@ -293,6 +297,7 @@ pub struct RootView {
     pub tide: Option<Tide>,
     water: Water,
     pub parts: Parts,
+    pub rail: Rail,
     rounded_wallpaper: RoundedWallpaperCache,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -300,6 +305,7 @@ pub struct RootView {
 
 /// Parts of the window that come and go: 1 in place, 0 away.
 pub struct Parts {
+    /// Closed, it's down to a capsule of icons.
     pub sidebar: Spring,
     /// The line about the session under way, instead of the phase switch.
     pub underway: Spring,
@@ -404,10 +410,16 @@ impl RootView {
             tide: None,
             water: Water::default(),
             parts,
+            rail: Rail::default(),
             rounded_wallpaper: RoundedWallpaperCache::default(),
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
+    }
+
+    /// What a page keeps free at the sides for the closed sidebar.
+    pub fn margin(&self) -> Pixels {
+        px(RAIL_SPACE * (1. - self.parts.sidebar.value).clamp(0., 1.))
     }
 
     pub fn focus_task_input(&self, window: &mut Window, cx: &mut App) {
@@ -439,24 +451,9 @@ impl RootView {
     ) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let client_decorated = matches!(window.window_decorations(), Decorations::Client { .. });
-        // Clear of the traffic lights once the sidebar isn't under them.
-        let start = if cfg!(target_os = "macos") {
-            TRAFFIC_LIGHTS_WIDTH + (20. - TRAFFIC_LIGHTS_WIDTH) * self.parts.sidebar.value
-        } else {
-            20.
-        };
-        let sidebar_btn = (!self.model.read(cx).settings.sidebar_open).then(|| {
-            icon_button(
-                "titlebar-sidebar",
-                Icon::PanelLeft,
-                &theme,
-                window,
-                cx,
-                on_model(&self.model, |m, cx| {
-                    m.update_settings(cx, |s| s.sidebar_open = !s.sidebar_open)
-                }),
-            )
-        });
+        // Clear of the button for the sidebar, which stays where it is.
+        let closed = (1. - self.parts.sidebar.value).clamp(0., 1.);
+        let start = 20. + (TOGGLE_X + TOGGLE_SIZE + 8. - 20.) * closed;
         let mini_btn = icon_button(
             "titlebar-mini",
             Icon::Mini,
@@ -491,10 +488,7 @@ impl RootView {
                     div()
                         .flex()
                         .w_full()
-                        .items_center()
-                        .gap(px(8.))
                         .pl(px(start))
-                        .children(sidebar_btn)
                         .children(title),
                 ),
             )
@@ -512,6 +506,27 @@ impl RootView {
                         .when(client_decorated, |d| d.child(window_controls(&theme))),
                 ),
             )
+    }
+
+    /// Opens and closes the sidebar. It's on top of it when it's open.
+    fn sidebar_toggle(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = Theme::get(cx).clone();
+        let toggle = icon_button(
+            "sidebar-toggle",
+            Icon::PanelLeft,
+            &theme,
+            window,
+            cx,
+            on_model(&self.model, |m, cx| {
+                m.update_settings(cx, |s| s.sidebar_open = !s.sidebar_open)
+            }),
+        );
+        div()
+            .absolute()
+            .left(px(TOGGLE_X))
+            .top(px((TITLEBAR_HEIGHT - TOGGLE_SIZE) / 2.))
+            .child(toggle)
+            .into_any_element()
     }
 
     /// Pages start with their name in large type. The title bar repeats it once
@@ -1116,15 +1131,9 @@ impl Render for RootView {
             Page::Settings(section) => settings_page::render(self, section, window, cx),
         };
         let body = entrance(&page_key(page), body, Theme::get(cx));
-        let sidebar = (slide > 0.005).then(|| {
-            let hidden = sidebar_width() * (1. - slide);
-            div()
-                .flex()
-                .flex_none()
-                .h_full()
-                .ml(-hidden)
-                .child(sidebar::render(self, corners.tl, corners.bl, window, cx))
-        });
+        let left_corners = [corners.tl, corners.bl];
+        let sidebar = sidebar::render(self, inner_size.1, left_corners, window, cx);
+        let toggle = self.sidebar_toggle(window, cx);
         let tide = self.tide.clone();
         let error_toast = self.error_toast(cx);
         let gauge = match page {
@@ -1133,7 +1142,6 @@ impl Render for RootView {
         };
 
         let theme = Theme::get(cx).clone();
-        let liquid = theme.liquid();
 
         let has_untiled_edge = |t: Tiling| !(t.top && t.bottom && t.left && t.right);
         let window_outline = client_tiling.and_then(|tiling| {
@@ -1177,7 +1185,7 @@ impl Render for RootView {
             .children(background)
             // Over the whole window, or the floating sidebar's gaps show a seam.
             .children(shades)
-            .children(sidebar)
+            .child(div().flex_none().w(sidebar_width() * slide.max(0.)))
             .child(
                 div()
                     .id("main")
@@ -1187,9 +1195,6 @@ impl Render for RootView {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .when(sidebar_open && !liquid, |d| {
-                        d.border_l_1().border_color(theme.border)
-                    })
                     .when(page == Page::Timer, |d| {
                         d.children(tide.as_ref().map(Tide::pointer))
                     })
@@ -1197,6 +1202,8 @@ impl Render for RootView {
                     .child(titlebar)
                     .child(div().flex().flex_col().flex_1().min_h_0().child(body)),
             )
+            .child(sidebar)
+            .child(toggle)
             .children(error_toast)
             .children(window_outline)
             // Painted last: hides glass views nothing placed this frame, and

@@ -139,6 +139,7 @@ pub fn render(
     div()
         .id("settings-page")
         .size_full()
+        .px(view.margin())
         .overflow_y_scroll()
         .track_scroll(&view.scroll)
         .child(
@@ -1178,7 +1179,7 @@ fn shortcuts(cx: &mut Context<RootView>) -> Vec<AnyElement> {
         ("Wrapped", vec![cmd.into(), "4".into()]),
         ("Nova tarefa", vec![cmd.into(), "N".into()]),
         (
-            "Mostrar/ocultar barra lateral",
+            "Abrir/recolher barra lateral",
             vec![cmd.into(), "B".into()],
         ),
         ("Modo mini", vec![cmd.into(), "⇧".into(), "M".into()]),

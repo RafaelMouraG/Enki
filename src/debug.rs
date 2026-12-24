@@ -6,7 +6,7 @@
 //!
 //! - `wait <ms>`, `quit`
 //! - `page timer|tasks|stats|wrapped|settings[:section]`
-//! - `move x y`, `down`, `up`, `click x y`, `drag x0 y0 x1 y1 <ms>` (macOS)
+//! - `move x y`, `down`, `up`, `click x y`, `drag x0 y0 x1 y1 <ms>`, `leave` (macOS)
 //! - `key <keystroke>` (`key cmd-b`), `type <text>`
 //! - `size w h`, `mini` (toggles the mini window), `windows` (counts them)
 //! - `park` (moves the window almost off the screen; it still renders)
@@ -185,6 +185,10 @@ pub fn quiet() -> bool {
     std::env::var_os("ENKI_DEBUG_QUIET").is_some()
 }
 
+fn unseen() -> bool {
+    std::env::var_os("ENKI_DEBUG_UNSEEN").is_some()
+}
+
 pub fn run_script(cx: &mut App) {
     let Ok(script) = std::env::var("ENKI_DEBUG_SCRIPT") else {
         return;
@@ -199,7 +203,7 @@ pub fn run_script(cx: &mut App) {
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .map(str::to_string)
         .collect();
-    if std::env::var_os("ENKI_DEBUG_UNSEEN").is_some() {
+    if unseen() {
         native::pretend_seen();
         cx.spawn(async move |cx: &mut AsyncApp| loop {
             pause(cx, 16).await;
@@ -285,6 +289,7 @@ async fn run(command: &str, pointer: &mut Point<Pixels>, cx: &mut AsyncApp) {
         }
         "down" => send(cx, Pointer::Down, *pointer),
         "up" => send(cx, Pointer::Up, *pointer),
+        "leave" => send(cx, Pointer::Leave, *pointer),
         "click" => {
             *pointer = at(0);
             send(cx, Pointer::Move, *pointer);
@@ -349,7 +354,15 @@ async fn run(command: &str, pointer: &mut Point<Pixels>, cx: &mut AsyncApp) {
             })
             .ok();
         }
-        "shot" => with_main(cx, |window, _| shoot(window, rest)),
+        "shot" => {
+            if unseen() {
+                // The last frame of a window nobody sees only reaches the
+                // screen when another one follows.
+                with_main(cx, |window, _| window.refresh());
+                pause(cx, 60).await;
+            }
+            with_main(cx, |window, _| shoot(window, rest));
+        }
         "shotmini" => with_mini(cx, |window, _| shoot(window, rest)),
         "rec" => {
             let mut words = rest.split_whitespace();

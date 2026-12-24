@@ -31,6 +31,8 @@ pub enum Pointer {
     Down,
     Drag,
     Up,
+    /// Out of the window.
+    Leave,
 }
 
 /// Media displayed in the native backdrop layer beneath GPUI.
@@ -645,6 +647,7 @@ mod mac {
             Pointer::Up => 2,
             Pointer::Move => 5,
             Pointer::Drag => 6,
+            Pointer::Leave => 9,
         };
         unsafe {
             let window: Id = msg_send![view, window];
@@ -655,14 +658,23 @@ mod mac {
             };
             let info: Id = msg_send![class!(NSProcessInfo), processInfo];
             let uptime: f64 = msg_send![info, systemUptime];
-            let event: Id = msg_send![class!(NSEvent), mouseEventWithType: event_type
-                location: location modifierFlags: 0usize timestamp: uptime windowNumber: number
-                context: NIL eventNumber: 0isize clickCount: 1isize pressure: 1.0f32];
+            let event: Id = if kind == Pointer::Leave {
+                msg_send![class!(NSEvent), enterExitEventWithType: event_type
+                    location: location modifierFlags: 0usize timestamp: uptime
+                    windowNumber: number context: NIL eventNumber: 0isize
+                    trackingNumber: 0isize userData: NIL]
+            } else {
+                msg_send![class!(NSEvent), mouseEventWithType: event_type
+                    location: location modifierFlags: 0usize timestamp: uptime
+                    windowNumber: number context: NIL eventNumber: 0isize clickCount: 1isize
+                    pressure: 1.0f32]
+            };
             let _: () = match kind {
                 Pointer::Down => msg_send![view, mouseDown: event],
                 Pointer::Up => msg_send![view, mouseUp: event],
                 Pointer::Move => msg_send![view, mouseMoved: event],
                 Pointer::Drag => msg_send![view, mouseDragged: event],
+                Pointer::Leave => msg_send![view, mouseExited: event],
             };
         }
     }

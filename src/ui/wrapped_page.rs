@@ -14,7 +14,7 @@ use crate::{
     ui::{
         components::{
             button, card, count_up, icon_sized, page_title, section_label, segmented, ButtonKind,
-            SegmentOption, StyledExt as _,
+            SegmentOption, StyledExt as _, SurfaceExt as _,
         },
         content_viewport, format_minutes, on_model, page_padding_x,
         root::RootView,
@@ -23,6 +23,8 @@ use crate::{
 };
 
 const PAGE_MAX_W: f32 = 820.;
+/// Below this the poster shrinks and its numbers go two by two.
+const COMPACT_W: f32 = 560.;
 
 pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootView>) -> AnyElement {
     let model = view.model.clone();
@@ -119,45 +121,29 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
                 }),
             )
         });
-        vec![card("wrapped-empty", &theme)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(12.))
-                    .py(px(44.))
-                    .px(px(24.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(48.))
-                            .rounded_full()
-                            .bg(theme.accent_soft)
-                            .child(icon_sized(Icon::Music, px(22.), theme.accent_text)),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(16.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.text)
-                            .child(format!(
-                                "Sem trilha sonora em {}",
-                                period.title().to_lowercase()
-                            )),
-                    )
-                    .child(
-                        div()
-                            .max_w(px(440.))
-                            .text_center()
-                            .text_size(px(13.))
-                            .text_color(theme.text_muted)
-                            .child(subtitle),
-                    )
-                    .children(enable_btn),
-            )
+        let when = match period {
+            WrappedPeriod::Week => "nos últimos 7 dias",
+            WrappedPeriod::Month => "neste mês",
+            WrappedPeriod::Year => "neste ano",
+            WrappedPeriod::All => "por enquanto",
+        };
+        // Next to the record if there's room.
+        let (beside, below) = if inner_w < COMPACT_W {
+            (None, enable_btn)
+        } else {
+            (enable_btn, None)
+        };
+        let blank = Poster {
+            art: None,
+            badge: "Trilha do seu foco".to_string(),
+            headline: format!("Nada {when}"),
+            about: vec![subtitle.to_string()],
+            action: beside,
+        };
+        let poster = blank.render(inner_w, &theme, window, cx);
+        vec![hero_card(inner_w, &theme)
+            .child(poster)
+            .children(below.map(|button| div().flex().child(button)))
             .into_any_element()]
     } else {
         let hero = wrapped_hero(&wrapped, period, focus_only, inner_w, &theme, window, cx);
@@ -269,50 +255,16 @@ fn wrapped_hero(
         format!("Sua trilha · {}", period.title().to_lowercase())
     };
 
-    let compact = inner_w < 560.;
-    let sleeve = if compact { 92. } else { 156. };
-    let pad = if compact { 16. } else { 24. };
-    let room = inner_w - 2. * pad - vinyl::width(sleeve) - 16.;
-    // Big names get big letters, long ones still fit.
-    let letters = headline.chars().count().max(1) as f32;
-    let headline_size = (room / (letters * 0.60)).clamp(21., if compact { 30. } else { 46. });
+    let poster = Poster {
+        art: hero_art.map(str::to_string),
+        badge,
+        headline,
+        about,
+        action: None,
+    }
+    .render(inner_w, theme, window, cx);
 
-    let poster = div()
-        .flex()
-        .items_center()
-        .gap(px(16.))
-        .child(vinyl::record(hero_art, sleeve, theme, window, cx))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .flex_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.accent_text)
-                        .ellipsis_child(badge),
-                )
-                .child(
-                    div()
-                        .pb(px(4.))
-                        .text_size(px(headline_size))
-                        .line_height(px(headline_size * 1.2))
-                        .font(display_font())
-                        .text_color(theme.text)
-                        .ellipsis_child(headline),
-                )
-                .children(about.into_iter().map(|line| {
-                    div()
-                        .text_size(px(13.5))
-                        .text_color(theme.text_muted)
-                        .ellipsis_child(line)
-                })),
-        );
-
+    let compact = inner_w < COMPACT_W;
     let size = if compact { 22. } else { 27. };
     let count = |n: f32| format!("{:.0}", n.round());
     let number = |id: &'static str, value: f32, format: fn(f32) -> String, label: &'static str| {
@@ -364,24 +316,91 @@ fn wrapped_hero(
         row(numbers.into())
     };
 
-    card("wrapped-hero", theme)
-        .child(
-            div()
-                .relative()
-                .flex()
-                .flex_col()
-                .gap(px(if compact { 16. } else { 22. }))
-                .p(px(pad))
-                .rounded(radius::LG)
-                .bg(linear_gradient(
-                    125.,
-                    linear_color_stop(with_alpha(theme.accent, 0.26), 0.),
-                    linear_color_stop(with_alpha(theme.accent, 0.), 0.85),
-                ))
-                .child(poster)
-                .child(numbers),
-        )
+    hero_card(inner_w, theme)
+        .child(poster)
+        .child(numbers)
         .into_any_element()
+}
+
+/// Lit from the corner with the color of the cover.
+fn hero_card(inner_w: f32, theme: &Theme) -> Div {
+    let compact = inner_w < COMPACT_W;
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .gap(px(if compact { 16. } else { 22. }))
+        .p(px(if compact { 16. } else { 24. }))
+        .rounded(radius::LG)
+        .surface("wrapped-hero", radius::LG, theme)
+        .child(div().absolute().inset_0().rounded(radius::LG).bg(linear_gradient(
+            125.,
+            linear_color_stop(with_alpha(theme.accent, 0.26), 0.),
+            linear_color_stop(with_alpha(theme.accent, 0.), 0.85),
+        )))
+}
+
+/// A record next to whose it is.
+struct Poster {
+    art: Option<String>,
+    badge: String,
+    headline: String,
+    about: Vec<String>,
+    action: Option<AnyElement>,
+}
+
+impl Poster {
+    fn render(self, inner_w: f32, theme: &Theme, window: &mut Window, cx: &mut App) -> Div {
+        let compact = inner_w < COMPACT_W;
+        let sleeve = if compact { 92. } else { 156. };
+        let pad = if compact { 16. } else { 24. };
+        let room = inner_w - 2. * pad - vinyl::width(sleeve) - 16.;
+        // Big names get big letters, long ones still fit.
+        let letters = self.headline.chars().count().max(1) as f32;
+        let size = (room / (letters * 0.60)).clamp(21., if compact { 30. } else { 46. });
+        let wraps = letters * 0.60 * size > room;
+        let headline = div()
+            .pb(px(4.))
+            .text_size(px(size))
+            .line_height(px(size * 1.2))
+            .font(display_font())
+            .text_color(theme.text);
+        div()
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(16.))
+            .child(vinyl::record(self.art.as_deref(), sleeve, theme, window, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.accent_text)
+                            .ellipsis_child(self.badge),
+                    )
+                    .child(if wraps {
+                        headline.line_clamp(2).child(self.headline)
+                    } else {
+                        headline.ellipsis_child(self.headline)
+                    })
+                    .children(self.about.into_iter().map(|line| {
+                        div()
+                            .text_size(px(13.5))
+                            .line_height(px(19.))
+                            .text_color(theme.text_muted)
+                            .line_clamp(if compact { 4 } else { 2 })
+                            .child(line)
+                    }))
+                    .children(self.action.map(|action| div().flex().pt(px(8.)).child(action))),
+            )
+    }
 }
 
 fn top_tracks_card(tracks: &[TopTrack], theme: &Theme) -> AnyElement {

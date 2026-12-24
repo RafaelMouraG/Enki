@@ -18,6 +18,7 @@ use crate::{
         components::{
             ease_out_cubic, glass, glass_shadow, glass_styled, hover_track, icon, icon_sized,
             liquid_highlights, segmented, ClickHandler, SegmentOption, StyledExt as _,
+            SurfaceExt as _,
         },
         content_viewport,
         drops::{drop, drops},
@@ -635,6 +636,7 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
         .children(player_card);
 
     let goal_progress = today.pomodoros as f32 / goal as f32;
+    let narrow = avail_w - 2. * pad_x < 420.;
     let status_bar = div()
         .flex()
         .flex_none()
@@ -648,12 +650,16 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
         .min_h(px(36.))
         .map(|d| {
             // Straight on the water it would get lost in the light.
-            if tide.is_some() && liquid {
-                d.relative()
+            match (tide.is_some(), liquid) {
+                (true, true) => d
+                    .relative()
                     .px(px(16.))
-                    .child(glass_styled("timer-footer", px(18.), true, theme))
-            } else {
-                d.px(px(4.))
+                    .child(glass_styled("timer-footer", px(18.), true, theme)),
+                (true, false) => d
+                    .px(px(16.))
+                    .rounded(px(18.))
+                    .surface("timer-footer", px(18.), theme),
+                (false, _) => d.px(px(4.)),
             }
         })
         .text_size(px(12.5))
@@ -672,8 +678,9 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
                         .gap(px(6.))
                         .child(icon_sized(Icon::Clock, px(13.), theme.text_faint))
                         .child(format!(
-                            "{} de foco hoje",
-                            format_minutes(today.focus_seconds)
+                            "{} {}",
+                            format_minutes(today.focus_seconds),
+                            if narrow { "hoje" } else { "de foco hoje" }
                         )),
                 )
                 .child(
@@ -683,7 +690,10 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
                         .gap(px(6.))
                         .child(icon_sized(Icon::Flame, px(13.), theme.text_faint))
                         .child(match streak {
+                            0 if narrow => "0 dias".to_string(),
                             0 => "Sem sequência".to_string(),
+                            1 if narrow => "1 dia".to_string(),
+                            n if narrow => format!("{n} dias"),
                             1 => "1 dia seguido".to_string(),
                             n => format!("{n} dias seguidos"),
                         }),

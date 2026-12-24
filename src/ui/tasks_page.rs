@@ -1,15 +1,15 @@
 //! Task list: add, complete, estimate and pick the one to focus on.
 
 use gpui::{
-    div, prelude::*, px, AnyElement, ClickEvent, Context, Focusable, FontWeight, SharedString,
-    Window,
+    div, prelude::*, px, AnyElement, ClickEvent, Context, Focusable, FontWeight, MouseButton,
+    SharedString, Window,
 };
 
 use crate::{
     assets::Icon,
     state::Page,
     store::Task,
-    theme::{radius, Theme},
+    theme::{radius, with_alpha, Theme},
     ui::{
         components::StyledExt as _,
         components::{
@@ -298,8 +298,6 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
                     .size(px(22.))
                     .rounded(radius::SM)
                     .cursor_pointer()
-                    .invisible()
-                    .group_hover(group.clone(), |s| s.visible())
                     .hover(move |s| s.bg(hover_bg))
                     .child(icon_sized(glyph, px(12.), theme.text_muted))
             };
@@ -311,6 +309,15 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
                     small("dec", Icon::Minus).on_click(on_model(&model, move |m, cx| {
                         m.adjust_estimate(&dec_id, -1, cx)
                     })),
+                )
+                .child(
+                    div()
+                        .min_w(px(28.))
+                        .text_center()
+                        .text_size(px(12.5))
+                        .font(crate::theme::tabular_font())
+                        .text_color(theme.text)
+                        .child(format!("{}/{}", task.pomodoros, task.estimate)),
                 )
                 .child(
                     small("inc", Icon::Plus).on_click(on_model(&model, move |m, cx| {
@@ -367,10 +374,10 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
                 .flex()
                 .items_center()
                 .justify_center()
-                .w(px(92.))
+                .when(!compact, |d| d.w(px(92.)).px(px(10.)))
+                .when(compact, |d| d.w(px(26.)))
                 .gap(px(6.))
                 .h(px(26.))
-                .px(px(10.))
                 .rounded_full()
                 .cursor_pointer()
                 .text_size(px(12.5))
@@ -380,8 +387,6 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
                         d.bg(theme.accent_soft).text_color(theme.accent_text)
                     } else {
                         d.text_color(theme.text_muted)
-                            .invisible()
-                            .group_hover(group.clone(), |s| s.visible())
                             .hover(move |s| s.bg(hover_bg))
                     }
                 })
@@ -390,16 +395,45 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
                 } else {
                     theme.text_muted
                 }))
-                .child(if selected { "Em foco" } else { "Focar" })
+                .when(!compact, |d| {
+                    d.child(if selected { "Em foco" } else { "Focar" })
+                })
                 .on_click(on_model(&model, move |m, cx| {
                     m.set_current_task(Some(id.clone()), cx);
                     m.navigate(Page::Timer, cx);
                 }))
         });
 
+        let badge = (selected && !task.done).then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .gap(px(5.))
+                .h(px(24.))
+                .map(|d| if compact { d.w(px(24.)) } else { d.px(px(9.)) })
+                .rounded_full()
+                .bg(theme.accent_soft)
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.accent_text)
+                .child(icon_sized(Icon::Target, px(13.), theme.accent_text))
+                .when(!compact, |d| d.child("Em foco"))
+        });
+
         let reorder = (!task.done && can_reorder).then(|| {
+            let stuck = |glyph: Icon| {
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(22.))
+                    .child(icon_sized(glyph, px(13.), with_alpha(theme.text_faint, 0.35)))
+                    .into_any_element()
+            };
             let up = if first {
-                div().size(px(22.)).into_any_element()
+                stuck(Icon::ChevronUp)
             } else {
                 let up_id = id.clone();
                 div()
@@ -410,15 +444,13 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
                     .size(px(22.))
                     .rounded(radius::SM)
                     .cursor_pointer()
-                    .invisible()
-                    .group_hover(group.clone(), |s| s.visible())
                     .hover(move |s| s.bg(hover_bg))
                     .child(icon_sized(Icon::ChevronUp, px(13.), theme.text_muted))
                     .on_click(on_model(&model, move |m, cx| m.move_task(&up_id, -1, cx)))
                     .into_any_element()
             };
             let down = if last {
-                div().size(px(22.)).into_any_element()
+                stuck(Icon::ChevronDown)
             } else {
                 let down_id = id.clone();
                 div()
@@ -429,8 +461,6 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
                     .size(px(22.))
                     .rounded(radius::SM)
                     .cursor_pointer()
-                    .invisible()
-                    .group_hover(group.clone(), |s| s.visible())
                     .hover(move |s| s.bg(hover_bg))
                     .child(icon_sized(Icon::ChevronDown, px(13.), theme.text_muted))
                     .on_click(on_model(&model, move |m, cx| m.move_task(&down_id, 1, cx)))
@@ -457,8 +487,6 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
                 .size(px(24.))
                 .rounded(radius::SM)
                 .cursor_pointer()
-                .invisible()
-                .group_hover(group.clone(), |s| s.visible())
                 .hover(move |s| s.bg(hover_bg))
                 .child(icon_sized(Icon::Pencil, px(13.), theme.text_muted))
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -478,8 +506,6 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
                 .size(px(26.))
                 .rounded(radius::SM)
                 .cursor_pointer()
-                .invisible()
-                .group_hover(group.clone(), |s| s.visible())
                 .hover(move |s| s.bg(hover_bg))
                 .child(
                     icon(Icon::Trash)
@@ -505,21 +531,38 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
             .px(px(14.))
             .when(!first, |d| d.border_t_1().border_color(theme.border))
             .when(selected, |d| d.bg(theme.accent_soft.opacity(0.45)))
+            .relative()
             .child(check)
             .child(title_slot)
+            .children(badge)
+            .child(estimate)
+            // The buttons float over the row while it's pointed at, so that the
+            // title has all the room the rest of the time.
             .child(
                 div()
+                    .absolute()
+                    .right(px(8.))
+                    .top(px(9.))
+                    .h(px(34.))
+                    .px(px(5.))
+                    .rounded_full()
+                    .bg(theme.popover)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow(theme.popover_shadow())
                     .flex()
-                    .flex_none()
                     .items_center()
                     .gap(px(2.))
+                    // Clicks don't reach the title it covers.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .invisible()
+                    .group_hover(group.clone(), |s| s.visible())
                     .child(delete)
                     .children(edit_button)
                     .children(reorder)
-                    .children(estimate_buttons),
+                    .children(estimate_buttons)
+                    .children(focus_button),
             )
-            .children(focus_button)
-            .child(estimate)
             .into_any_element()
     };
 

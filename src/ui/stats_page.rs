@@ -166,13 +166,18 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
             .into_any_element()
     };
 
-    let t_today = tile("Hoje", Icon::Drop, theme.accent, theme)
-        .child(today_water(
-            today_stat.pomodoros as f32 / goal as f32,
-            theme,
-            window,
-            cx,
-        ))
+    let water = today_water(
+        today_stat.pomodoros as f32 / goal as f32,
+        theme,
+        window,
+        cx,
+    );
+    let (glyph, color) = if today_stat.pomodoros >= goal {
+        (Icon::Check, theme.text)
+    } else {
+        (Icon::Drop, theme.accent)
+    };
+    let t_today = tile("Hoje", glyph, color, Some(water), theme)
         .child(count_up(
             "stats-today",
             today_stat.pomodoros as f32,
@@ -185,7 +190,7 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
             1 => "Falta 1 pomodoro".to_string(),
             left => format!("Faltam {left} pomodoros"),
         }));
-    let t_focus = tile("Foco hoje", Icon::Clock, theme.rest, theme)
+    let t_focus = tile("Foco hoje", Icon::Clock, theme.rest, None, theme)
         .child(count_up(
             "stats-focus",
             today_stat.focus_seconds as f32,
@@ -198,7 +203,7 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
             format_minutes(week_seconds)
         )));
     let outline = with_alpha(theme.text, if theme.is_dark { 0.42 } else { 0.34 });
-    let t_streak = tile("Sequência", Icon::Flame, gpui::rgb(0xf0954a).into(), theme)
+    let t_streak = tile("Sequência", Icon::Flame, gpui::rgb(0xf0954a).into(), None, theme)
         .child(count_up(
             "stats-streak",
             stats.streak as f32,
@@ -218,7 +223,7 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
                     drop(14., level, theme.accent, outline)
                 })),
         );
-    let t_record = tile("Recorde", Icon::Trophy, gpui::rgb(0xf2c14e).into(), theme)
+    let t_record = tile("Recorde", Icon::Trophy, gpui::rgb(0xf2c14e).into(), None, theme)
         .child(count_up(
             "stats-record",
             stats.best_streak as f32,
@@ -352,7 +357,13 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
 }
 
 /// A headline number on glass; children go below its label.
-fn tile(label: &'static str, glyph: Icon, color: Hsla, theme: &Theme) -> Div {
+fn tile(
+    label: &'static str,
+    glyph: Icon,
+    color: Hsla,
+    behind: Option<AnyElement>,
+    theme: &Theme,
+) -> Div {
     div()
         .relative()
         .flex()
@@ -366,6 +377,7 @@ fn tile(label: &'static str, glyph: Icon, color: Hsla, theme: &Theme) -> Div {
         .rounded(radius::LG)
         .overflow_hidden()
         .surface(format!("stats-tile-{label}"), radius::LG, theme)
+        .children(behind)
         .child(
             div()
                 .relative()

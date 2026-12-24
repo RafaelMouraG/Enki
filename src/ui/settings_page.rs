@@ -130,7 +130,7 @@ pub fn render(
 
     let content: Vec<AnyElement> = match section {
         SettingsSection::General => general(view, window, cx),
-        SettingsSection::Appearance => appearance(view, slider_w, window, cx),
+        SettingsSection::Appearance => appearance(view, inner_w, slider_w, window, cx),
         SettingsSection::Timer => timer(view, slider_w, window, cx),
         SettingsSection::Notifications => notifications(view, window, cx),
         SettingsSection::Shortcuts => shortcuts(cx),
@@ -273,7 +273,7 @@ fn general(view: &mut RootView, window: &mut Window, cx: &mut Context<RootView>)
 
 /// A miniature of the timer in one scheme, or half of it. `ends` says which of
 /// the left and right corners are the preview's own.
-fn tank_preview(dark: bool, ends: (bool, bool), theme: &Theme) -> Div {
+fn tank_preview(dark: bool, ends: (bool, bool), width: f32, theme: &Theme) -> Div {
     let colors = Look::new(theme.accent, dark, theme.scrim, 0.);
     let [air_top, air_low, shallow, deep, ink] = [
         colors.air_top,
@@ -284,7 +284,9 @@ fn tank_preview(dark: bool, ends: (bool, bool), theme: &Theme) -> Div {
     ]
     .map(from_linear);
     let corner = radius::LG;
-    let whole = ends == (true, true);
+    // The little sidebar goes first when there's no room next to the clock.
+    let sidebar = ends.0 && width >= 84.;
+    let digits = ((width - if sidebar { 45. } else { 0. }) * 0.36).clamp(18., 30.);
     let pane = with_alpha(gpui::white(), if dark { 0.11 } else { 0.5 });
     let line = with_alpha(ink, 0.3);
     let round = move |d: Div, top: bool, bottom: bool| {
@@ -317,7 +319,7 @@ fn tank_preview(dark: bool, ends: (bool, bool), theme: &Theme) -> Div {
                     linear_color_stop(deep, 1.),
                 )),
         )
-        .when(ends.0, |d| {
+        .when(sidebar, |d| {
             d.child(
                 div()
                     .absolute()
@@ -340,11 +342,11 @@ fn tank_preview(dark: bool, ends: (bool, bool), theme: &Theme) -> Div {
             div()
                 .absolute()
                 .top(px(37.))
-                .left(px(if ends.0 { 45. } else { 0. }))
+                .left(px(if sidebar { 45. } else { 0. }))
                 .right_0()
                 .flex()
                 .justify_center()
-                .text_size(px(if whole { 30. } else { 22. }))
+                .text_size(px(digits))
                 .line_height(px(36.))
                 .font(display_font())
                 .text_color(ink)
@@ -356,6 +358,7 @@ fn scheme_tile(
     id: &'static str,
     scheme: ColorScheme,
     selected: bool,
+    width: f32,
     theme: &Theme,
     model: &Entity<Enki>,
 ) -> AnyElement {
@@ -371,10 +374,10 @@ fn scheme_tile(
         .w_full()
         .map(|d| match scheme {
             ColorScheme::System => d
-                .child(tank_preview(false, (true, false), theme))
-                .child(tank_preview(true, (false, true), theme)),
-            ColorScheme::Light => d.child(tank_preview(false, (true, true), theme)),
-            ColorScheme::Dark => d.child(tank_preview(true, (true, true), theme)),
+                .child(tank_preview(false, (true, false), width / 2., theme))
+                .child(tank_preview(true, (false, true), width / 2., theme)),
+            ColorScheme::Light => d.child(tank_preview(false, (true, true), width, theme)),
+            ColorScheme::Dark => d.child(tank_preview(true, (true, true), width, theme)),
         })
         .child(
             div()
@@ -532,6 +535,7 @@ fn dropdown<T: Copy + PartialEq + 'static>(
 
 fn appearance(
     view: &mut RootView,
+    inner_w: f32,
     slider_w: f32,
     window: &mut Window,
     cx: &mut Context<RootView>,
@@ -543,15 +547,17 @@ fn appearance(
     let theme = Theme::get(cx).clone();
     let theme = &theme;
 
+    let gap = if inner_w < 460. { 10. } else { 16. };
+    let tile_w = (inner_w - 2. * gap) / 3.;
     let schemes = div()
         .flex()
-        .flex_wrap()
-        .gap(px(16.))
+        .gap(px(gap))
         .pb(px(12.))
         .child(scheme_tile(
             "scheme-system",
             ColorScheme::System,
             s.color_scheme == ColorScheme::System,
+            tile_w,
             theme,
             &model,
         ))
@@ -559,6 +565,7 @@ fn appearance(
             "scheme-light",
             ColorScheme::Light,
             s.color_scheme == ColorScheme::Light,
+            tile_w,
             theme,
             &model,
         ))
@@ -566,6 +573,7 @@ fn appearance(
             "scheme-dark",
             ColorScheme::Dark,
             s.color_scheme == ColorScheme::Dark,
+            tile_w,
             theme,
             &model,
         ));

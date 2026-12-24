@@ -84,7 +84,10 @@ struct ActiveListen {
     title: String,
     artist: String,
     player: String,
-    art_path: Option<String>,
+    /// Covers that came with the track and for how long, in milliseconds. The
+    /// player tells the name and the cover one after the other, so when the
+    /// song changes in between, this one's name comes with the next one's cover.
+    covers: Vec<(PathBuf, u64)>,
     started_at: i64,
     accumulated_ms: u64,
     focus_ms: u64,
@@ -103,11 +106,12 @@ impl ActiveListen {
         }
         let during_focus =
             self.focus_ms >= 10_000 || self.focus_ms.saturating_mul(2) >= self.accumulated_ms;
+        let cover = self.covers.into_iter().max_by_key(|(_, ms)| *ms);
         Some(ListenRecord {
             title: self.title,
             artist: self.artist,
             player: self.player,
-            art_path: self.art_path,
+            art_path: cover.map(|(path, _)| path.to_string_lossy().into_owned()),
             started_at: self.started_at,
             seconds: (self.accumulated_ms + 500) / 1000,
             during_focus,
@@ -152,7 +156,7 @@ impl ListenTracker {
                     title: np.title.trim().to_string(),
                     artist: np.artist.trim().to_string(),
                     player: np.player.clone(),
-                    art_path: np.art.as_ref().map(|p| p.to_string_lossy().into_owned()),
+                    covers: np.art.iter().map(|art| (art.clone(), 0)).collect(),
                     started_at: wall_now,
                     accumulated_ms: 0,
                     focus_ms: 0,
@@ -164,7 +168,11 @@ impl ListenTracker {
 
         if let Some(active) = self.active.as_mut() {
             if let Some(art) = &np.art {
-                active.art_path = Some(art.to_string_lossy().into_owned());
+                let heard = if np.playing { dt_ms } else { 0 };
+                match active.covers.iter_mut().find(|(path, _)| path == art) {
+                    Some((_, ms)) => *ms += heard,
+                    None => active.covers.push((art.clone(), heard)),
+                }
             }
             if np.playing {
                 active.accumulated_ms = active.accumulated_ms.saturating_add(dt_ms);
@@ -1249,5 +1257,37 @@ mod tests {
             .expect("long pause flushes");
         assert_eq!(rec.seconds, 25);
         assert!(!rec.during_focus);
+    }
+
+    #[test]
+    fn a_listen_keeps_its_own_cover_while_the_song_changes() {
+        let mut tracker = ListenTracker::default();
+        let t0 = Instant::now();
+        let creep = |art: Option<&str>| NowPlaying {
+            art: art.map(PathBuf::from),
+            ..playing("Creep", "Stone Temple Pilots", true)
+        };
+        let mut seconds = 0;
+        let mut observe = |np: &NowPlaying, times: usize| {
+            for _ in 0..times {
+                let at = t0 + Duration::from_secs(seconds);
+                assert!(tracker.observe(Some(np), true, at, 1000).is_none());
+                seconds += 1;
+            }
+        };
+        // Still the cover of the song before, then no cover while it
+        // downloads, then its own.
+        observe(&creep(Some("/art/before.jpg")), 2);
+        observe(&creep(None), 3);
+        observe(&creep(Some("/art/core.jpg")), 30);
+        // Its name with the cover of the next song.
+        observe(&creep(Some("/art/grace.jpg")), 2);
+
+        let next = playing("Dream Brother", "Jeff Buckley", true);
+        let rec = tracker
+            .observe(Some(&next), true, t0 + Duration::from_secs(seconds), 1040)
+            .expect("the next song ends this one");
+        assert_eq!(rec.title, "Creep");
+        assert_eq!(rec.art_path.as_deref(), Some("/art/core.jpg"));
     }
 }

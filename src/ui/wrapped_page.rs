@@ -149,10 +149,13 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
         let hero = wrapped_hero(&wrapped, period, focus_only, inner_w, &theme, window, cx);
 
         let two_cols = inner_w >= 620.;
+        // The rows are measured more than once. Without a definite width, one
+        // long title leaves every bar empty.
+        let column = if two_cols { (inner_w - 16.) / 2. } else { inner_w };
         let tracks_card = div()
             .flex()
             .flex_col()
-            .when(two_cols, |d| d.flex_1())
+            .w(px(column))
             .min_w_0()
             .child(section_label(&theme, "Top músicas"))
             .child(top_tracks_card(&wrapped.top_tracks, &theme));
@@ -160,7 +163,7 @@ pub fn render(view: &mut RootView, window: &mut Window, cx: &mut Context<RootVie
         let artists_card = div()
             .flex()
             .flex_col()
-            .when(two_cols, |d| d.flex_1())
+            .w(px(column))
             .min_w_0()
             .child(section_label(&theme, "Top artistas"))
             .child(top_artists_card(&wrapped.top_artists, &theme));
@@ -380,7 +383,8 @@ impl Poster {
                     .flex()
                     .flex_col()
                     .gap(px(4.))
-                    .flex_1()
+                    // Definite, for the lines to wrap at the width they get.
+                    .w(px(room))
                     .min_w_0()
                     .child(
                         div()
@@ -390,7 +394,7 @@ impl Poster {
                             .ellipsis_child(self.badge),
                     )
                     .child(if wraps {
-                        headline.line_clamp(2).child(self.headline)
+                        headline.child(self.headline)
                     } else {
                         headline.ellipsis_child(self.headline)
                     })
@@ -399,7 +403,6 @@ impl Poster {
                             .text_size(px(13.5))
                             .line_height(px(19.))
                             .text_color(theme.text_muted)
-                            .line_clamp(if compact { 4 } else { 2 })
                             .child(line)
                     }))
                     .children(self.action.map(|action| div().flex().pt(px(8.)).child(action))),

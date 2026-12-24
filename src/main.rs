@@ -112,8 +112,8 @@ fn open_main_window(cx: &mut App) -> Option<WindowHandle<RootView>> {
         ..Default::default()
     };
     let model = state::model(cx);
-    let handle = cx
-        .open_window(options, |window, cx| {
+    let open = || {
+        cx.open_window(options, |window, cx| {
             window.on_window_should_close(cx, |window, _| {
                 native::glass_cleanup(window);
                 true
@@ -122,6 +122,8 @@ fn open_main_window(cx: &mut App) -> Option<WindowHandle<RootView>> {
             window.focus(&view.focus_handle(cx));
             view
         })
+    };
+    let handle = native::with_correct_blending(open)
         .map_err(|err| eprintln!("enki: could not open window: {err:#}"))
         .ok()?;
     cx.global_mut::<Windows>().main = Some(handle);
@@ -181,13 +183,16 @@ fn open_mini_window(cx: &mut App, previous_bounds: Option<WindowBounds>) {
         ..Default::default()
     };
     let model = state::model(cx);
-    match cx.open_window(options, |window, cx| {
-        window.on_window_should_close(cx, |window, _| {
-            native::glass_cleanup(window);
-            true
-        });
-        cx.new(|cx| MiniView::new(model, window, cx))
-    }) {
+    let open = || {
+        cx.open_window(options, |window, cx| {
+            window.on_window_should_close(cx, |window, _| {
+                native::glass_cleanup(window);
+                true
+            });
+            cx.new(|cx| MiniView::new(model, window, cx))
+        })
+    };
+    match native::with_correct_blending(open) {
         Ok(handle) => cx.global_mut::<Windows>().mini = Some(handle),
         Err(err) => eprintln!("enki: could not open mini window: {err:#}"),
     }

@@ -87,6 +87,10 @@ mod fallback {
         false
     }
 
+    pub fn with_correct_blending<R>(open_window: impl FnOnce() -> R) -> R {
+        open_window()
+    }
+
     pub fn glass_begin(_: &Window, _: bool, _: Option<Backdrop>) {}
 
     pub fn glass_place(_: &Window, _: SharedString, _: Bounds<Pixels>, _: &GlassStyle) {}
@@ -135,7 +139,7 @@ mod mac {
     use objc::{
         class, msg_send,
         rc::autoreleasepool,
-        runtime::{Class, Object, BOOL, NO, YES},
+        runtime::{self, Class, Object, Sel, BOOL, NO, YES},
         sel, sel_impl,
     };
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -144,7 +148,7 @@ mod mac {
         collections::{HashMap, HashSet},
         ffi::{c_void, CString},
         path::PathBuf,
-        sync::OnceLock,
+        sync::{Once, OnceLock},
         time::{Duration, Instant},
     };
 
@@ -303,6 +307,60 @@ mod mac {
     /// `NSGlassEffectView` arrived in macOS 26.
     pub fn glass_supported() -> bool {
         glass_class().is_some()
+    }
+
+    /// GPUI 0.2.2 adds up the alpha of everything it draws on macOS instead of
+    /// blending it. In a see-through window, translucent layers on top of each
+    /// other come out too opaque, which greys them: light glass looks dirty. The
+    /// mistake is one blend factor, set while a window's pipelines are built, so
+    /// it's corrected on its way to Metal. Only on this thread and only during
+    /// `open_window`; other users of Metal in the process aren't affected.
+    pub fn with_correct_blending<R>(open_window: impl FnOnce() -> R) -> R {
+        thread_local!(static CORRECTING: Cell<bool> = const { Cell::new(false) });
+        type SetFactor = extern "C" fn(&Object, Sel, usize);
+        static ORIGINAL: OnceLock<SetFactor> = OnceLock::new();
+        static INSTALLED: Once = Once::new();
+
+        extern "C" fn set_factor(this: &Object, selector: Sel, factor: usize) {
+            // MTLBlendFactorOne and MTLBlendFactorOneMinusSourceAlpha.
+            let factor = match factor {
+                1 if CORRECTING.get() => 5,
+                factor => factor,
+            };
+            if let Some(original) = ORIGINAL.get() {
+                original(this, selector, factor);
+            }
+        }
+
+        INSTALLED.call_once(|| unsafe {
+            // The class behind the public one is private; ask an instance.
+            let Some(class) = Class::get("MTLRenderPipelineDescriptor") else {
+                return;
+            };
+            let pipeline: Id = msg_send![class, new];
+            let attachments: Id = msg_send![pipeline, colorAttachments];
+            let attachment: Id = msg_send![attachments, objectAtIndexedSubscript: 0usize];
+            if !attachment.is_null() {
+                let class = runtime::object_getClass(attachment);
+                let method =
+                    runtime::class_getInstanceMethod(class, sel!(setDestinationAlphaBlendFactor:));
+                if !method.is_null() {
+                    let original = runtime::method_getImplementation(method);
+                    ORIGINAL
+                        .set(std::mem::transmute::<runtime::Imp, SetFactor>(original))
+                        .ok();
+                    runtime::method_setImplementation(
+                        method.cast_mut(),
+                        std::mem::transmute::<SetFactor, runtime::Imp>(set_factor),
+                    );
+                }
+            }
+            let _: () = msg_send![pipeline, release];
+        });
+        CORRECTING.set(true);
+        let result = open_window();
+        CORRECTING.set(false);
+        result
     }
 
     /// Extracts frame 0 from an AVFoundation-supported video (MP4/MOV/M4V)

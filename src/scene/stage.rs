@@ -75,6 +75,25 @@ struct Mailbox {
     /// A frame has been shown.
     drew: bool,
     image: Option<Arc<RenderImage>>,
+    /// The window has been on screen (only asked of layers).
+    seen: bool,
+    /// Since when a finished image is waiting to be painted.
+    waiting: Option<Instant>,
+}
+
+/// How long a window may look hidden before the scene believes it.
+const PATIENCE: Duration = Duration::from_secs(1);
+
+impl Mailbox {
+    /// Nobody can see the window, as far as the interface knows.
+    fn hidden(&self, opened: Instant, now: Instant) -> bool {
+        let long_ago = |at: Instant| now.saturating_duration_since(at) > PATIENCE;
+        // wgpu notices when a window gets covered, but only once it has been
+        // seen: one that opened behind others may stay there for hours.
+        let never_seen = !self.seen && long_ago(opened);
+        // GPUI doesn't paint windows nobody sees.
+        never_seen || self.waiting.is_some_and(long_ago)
+    }
 }
 
 struct Shared {
@@ -108,6 +127,8 @@ impl Stage {
                 failed: false,
                 drew: false,
                 image: None,
+                seen: matches!(output, Output::Images),
+                waiting: None,
             }),
             wake: Condvar::new(),
         });
@@ -142,6 +163,14 @@ impl Stage {
         self.shared.lock().drew
     }
 
+    /// Tells the scene its window made it to the screen.
+    pub fn set_seen(&self) {
+        let mut mailbox = self.shared.lock();
+        mailbox.seen = true;
+        mailbox.fresh = true;
+        self.shared.wake.notify_one();
+    }
+
     /// Starts describing a frame. Digits and scale stay hidden unless placed.
     pub fn begin(&self, input: SceneInput) {
         self.next.set(input);
@@ -163,12 +192,15 @@ impl Stage {
     pub fn commit(&self) {
         let next = self.next.get();
         let mut mailbox = self.shared.lock();
+        // This runs while painting, so images are being seen again.
+        let waited = mailbox.waiting.take().map(|since| since.elapsed());
+        let back = waited.is_some_and(|waited| waited > PATIENCE);
         // `now` differs on every frame without meaning anything.
         let same = SceneInput {
             now: mailbox.input.now,
             ..next
         } == mailbox.input;
-        if !same {
+        if !same || back {
             mailbox.input = next;
             mailbox.fresh = true;
             self.shared.wake.notify_one();
@@ -370,7 +402,9 @@ impl Screen {
                 // GPUI keeps images as BGRA too.
                 if let Some(image) = pixels.and_then(|p| RgbaImage::from_raw(size.0, size.1, p)) {
                     let image = Arc::new(RenderImage::new(vec![Frame::new(image)]));
-                    shared.lock().image = Some(image);
+                    let mut mailbox = shared.lock();
+                    mailbox.image = Some(image);
+                    mailbox.waiting.get_or_insert_with(Instant::now);
                 }
             }
         }
@@ -411,7 +445,8 @@ fn perform(shared: &Shared, output: Output) -> anyhow::Result<()> {
     let mut hanging = Hanging::nothing();
     let mut meter = Meter::default();
 
-    let mut stepped = Instant::now();
+    let opened = Instant::now();
+    let mut stepped = opened;
     // When the next frame is due; `None` while nothing moves.
     let mut due = Some(stepped);
     loop {
@@ -463,7 +498,8 @@ fn perform(shared: &Shared, output: Output) -> anyhow::Result<()> {
         sim.step(dt, now);
 
         let pace = interval(&input, sim.lively(), images);
-        if screen.present(&gpu, &mut renderer, &sim, shared) {
+        let hidden = shared.lock().hidden(opened, now);
+        if !hidden && screen.present(&gpu, &mut renderer, &sim, shared) {
             shared.lock().drew = true;
             meter.count(now);
             // Counting from when this frame was due keeps an even rhythm.
@@ -577,6 +613,33 @@ mod tests {
         sim.step(0.016, input.now);
         let wait = next_frame(&sim, input.now).expect("a frame") - input.now;
         assert!(wait > Duration::from_millis(240) && wait < Duration::from_millis(270));
+    }
+
+    #[test]
+    fn hidden_windows_get_no_frames() {
+        let opened = Instant::now();
+        let later = opened + PATIENCE * 2;
+        let mut mailbox = Mailbox {
+            input: SceneInput::default(),
+            events: Vec::new(),
+            wall: None,
+            fresh: false,
+            stop: false,
+            failed: false,
+            drew: true,
+            image: None,
+            seen: false,
+            waiting: None,
+        };
+        // Opened behind other windows.
+        assert!(!mailbox.hidden(opened, opened));
+        assert!(mailbox.hidden(opened, later));
+        mailbox.seen = true;
+        assert!(!mailbox.hidden(opened, later));
+        // Finished images that aren't painted.
+        mailbox.waiting = Some(later);
+        assert!(!mailbox.hidden(opened, later + PATIENCE / 2));
+        assert!(mailbox.hidden(opened, later + PATIENCE * 2));
     }
 
     #[test]

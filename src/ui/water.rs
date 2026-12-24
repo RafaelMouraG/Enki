@@ -85,7 +85,7 @@ impl Water {
             let stage = Rc::new(Stage::new(output, input));
             self.stage = Some(stage.clone());
             self.layer = layer;
-            self.watch(access, layer.is_none(), cx);
+            self.watch(access, layer, cx);
             stage
         });
         stage.begin(input);
@@ -128,12 +128,17 @@ impl Water {
     fn watch<V: 'static>(
         &mut self,
         access: fn(&mut V) -> &mut Water,
-        images: bool,
+        layer: Option<SceneLayer>,
         cx: &mut Context<V>,
     ) {
         let mut dry = true;
+        let mut unseen = layer;
         self._pump = Some(cx.spawn(async move |view, cx| loop {
-            let pause = Duration::from_millis(if images || dry { 12 } else { 700 });
+            let pause = Duration::from_millis(match unseen {
+                _ if layer.is_none() || dry => 12,
+                Some(_) => 150,
+                None => 700,
+            });
             cx.background_executor().timer(pause).await;
             let going = view.update(cx, |view, cx| {
                 let water = access(view);
@@ -150,6 +155,10 @@ impl Water {
                 if dry && stage.drew() {
                     dry = false;
                     cx.notify();
+                }
+                if unseen.is_some_and(native::layer_visible) {
+                    unseen = None;
+                    stage.set_seen();
                 }
                 if let Some(image) = stage.take_image() {
                     if let Some(old) = water.image.replace(image) {

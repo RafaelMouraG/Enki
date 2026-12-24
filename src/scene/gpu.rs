@@ -63,6 +63,12 @@ impl Gpu {
         }))?;
         let info = adapter.get_info();
         log::info!("water drawn by {} ({:?})", info.name, info.backend);
+        // Emulated on the processor, the water would keep every core busy.
+        let emulated = info.device_type == wgpu::DeviceType::Cpu;
+        let wanted = std::env::var_os("ENKI_DEBUG_SCENE_SOFTWARE").is_some();
+        if emulated && !(cfg!(debug_assertions) && wanted) {
+            anyhow::bail!("{} isn't a real one", info.name);
+        }
         let limits = wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits());
         let (device, queue) =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {

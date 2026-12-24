@@ -104,6 +104,10 @@ mod fallback {
 
     pub fn glass_cleanup(_: &Window) {}
 
+    pub fn layer_visible(_: SceneLayer) -> bool {
+        true
+    }
+
     pub fn scene_layer(_: &Window) -> Option<SceneLayer> {
         None
     }
@@ -572,14 +576,17 @@ mod mac {
         }
     }
 
-    /// Whether any part of the window is on screen; hidden ones aren't redrawn.
+    /// Whether any part of the view's window is on screen.
+    unsafe fn on_screen(gpui: Id) -> bool {
+        let ns_window: Id = msg_send![gpui, window];
+        let state: usize = msg_send![ns_window, occlusionState];
+        state & NS_WINDOW_OCCLUSION_VISIBLE != 0
+    }
+
+    /// Hidden windows aren't redrawn.
     #[cfg(debug_assertions)]
     pub fn window_visible(window: &Window) -> bool {
-        gpui_view(window).is_some_and(|gpui| unsafe {
-            let ns_window: Id = msg_send![gpui, window];
-            let state: usize = msg_send![ns_window, occlusionState];
-            state & NS_WINDOW_OCCLUSION_VISIBLE != 0
-        })
+        gpui_view(window).is_some_and(|gpui| unsafe { on_screen(gpui) })
     }
 
     #[cfg(debug_assertions)]
@@ -1007,6 +1014,18 @@ mod mac {
         HOSTS.with_borrow(|hosts| {
             let scene = hosts.get(&(gpui as usize))?.scene.as_ref()?;
             Some(SceneLayer(scene.layer as usize))
+        })
+    }
+
+    /// Whether the window showing this layer is on screen.
+    pub fn layer_visible(layer: SceneLayer) -> bool {
+        let shows = |host: &Host| {
+            let scene = host.scene.as_ref();
+            scene.is_some_and(|scene| scene.layer as usize == layer.0)
+        };
+        HOSTS.with_borrow(|hosts| {
+            let mut hosts = hosts.iter();
+            hosts.any(|(gpui, host)| shows(host) && unsafe { on_screen(*gpui as Id) })
         })
     }
 

@@ -88,7 +88,7 @@ sudo apt install build-essential pkg-config clang libxkbcommon-dev libxkbcommon-
   libvulkan-dev libzstd-dev libssl-dev libdbus-1-dev
 ```
 
-O GPUI desenha com Vulkan, então o driver de vídeo precisa suportar Vulkan (`mesa-vulkan-drivers` em placas Intel/AMD). Se a água não puder ser desenhada, o timer volta ao anel de progresso.
+O GPUI desenha com Vulkan, então o driver de vídeo precisa suportar Vulkan (`mesa-vulkan-drivers` em placas Intel/AMD). Sem uma placa de vídeo de verdade (em uma máquina virtual, por exemplo), o timer volta ao anel de progresso.
 
 Para instalar no seu usuário, com atalho no menu de aplicativos:
 
@@ -146,6 +146,7 @@ Em builds de debug, algumas variáveis ajudam a gerar screenshots:
 - `ENKI_DEBUG_FPS=1` mostra a taxa de quadros da água.
 - `ENKI_DEBUG_SCENE="agua.png state=run minutes=22"` desenha só a água em um arquivo, sem abrir janela.
 - `ENKI_DEBUG_SCENE_IMAGES=1` usa no macOS o caminho do Linux, em que o GPUI pinta os quadros da água.
+- `ENKI_DEBUG_SCENE_SOFTWARE=1` desenha a água mesmo sem placa de vídeo, bem devagar.
 
 Os shaders ficam em `src/scene/shaders/` e, em debug, são lidos do disco quando o app abre: dá para ajustar a água sem recompilar.
 

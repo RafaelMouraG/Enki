@@ -19,7 +19,7 @@ use crate::{
     native::{self, Haptic},
     scene::{
         glass::Cut,
-        nav::{NavBox, HEIGHT, ITEMS, STEP, WIDTH},
+        nav::{NavBox, HEIGHT, ITEMS, RADIUS, STEP, WIDTH},
     },
     state::{Page, SettingsSection},
     theme::{tabular_font, with_alpha, Theme},
@@ -264,7 +264,7 @@ pub fn render(
                 let cut = canvas(
                     |_, _, _| {},
                     move |bounds, _, window, _| {
-                        let shape = Shape::new(bounds, px(WIDTH / 2.));
+                        let shape = Shape::new(bounds, px(RADIUS));
                         glass::clear(&shape, 1., &theme, window)
                     },
                 );
@@ -428,6 +428,9 @@ fn plain(
     cx: &mut App,
 ) -> AnyElement {
     let highlight = pill("nav", window, cx);
+    // Around the highlight, whose corners run alongside the ones of the bar.
+    let inset = 3.;
+    let corner = px(RADIUS - (WIDTH - STEP) / 2. - inset);
     let symbols = PAGES.iter().enumerate().map(|(item, (.., glyph))| {
         let lit = item == current;
         let ink = match (lit, over == Some(item)) {
@@ -443,13 +446,12 @@ fn plain(
             .justify_center()
             .size(px(STEP))
             .when(lit, |d| {
-                let inset = px(3.);
-                let place = div().absolute().top(inset).bottom(inset).left(inset).right(inset);
+                let place = div().absolute().inset(px(inset));
                 d.child(place.child(highlight.mark(item)))
             })
             .child(div().relative().child(icon_sized(*glyph, px(20.), ink)))
     });
-    let radius = px(WIDTH / 2.);
+    let radius = px(RADIUS);
     let base = if in_front {
         let theme = theme.clone();
         let solid = canvas(
@@ -476,7 +478,7 @@ fn plain(
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .child(highlight.highlight(px(18.), theme))
+                .child(highlight.highlight(corner, theme))
                 .children(symbols),
         )
         .into_any_element()

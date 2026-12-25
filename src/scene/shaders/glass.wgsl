@@ -348,12 +348,12 @@ fn nav(in: Bar) -> @location(0) vec4f {
     let p = in.p;
     let bar = rounded(p, f.nav_bar, f.nav_look.x, 24.0);
     let inside_bar = clamp(0.5 - bar.d * f.view.z, 0.0, 1.0);
-    // The lens: a soft pill at rest, clear glass on its way.
+    // The lens: a tile at rest, clear glass on its way. Larger then, it's as round.
     let clear = f.nav_state.x;
     let half = f.nav_lens.zw;
     let lens_rect = vec4f(f.nav_lens.xy - half, half * 2.0);
     let least = min(half.x, half.y);
-    let s = rounded(p, lens_rect, least * mix(0.80, 1.0, clear), least);
+    let s = rounded(p, lens_rect, mix(f.nav_state.w, least * 0.7, clear), least);
     let inside = clamp(0.5 - s.d * f.view.z, 0.0, 1.0);
 
     let under = shadow(0.3, rounded(p - vec2f(0.0, 7.0), f.nav_bar, f.nav_look.x, 1.0).d) * (1.0 - inside_bar);

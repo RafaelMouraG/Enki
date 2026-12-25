@@ -30,7 +30,7 @@ struct Frame {
     nav_bar: vec4f,       // the bar of pages: left, top, width, height
     nav_look: vec4f,      // its radius, step between symbols, and where the first one is
     nav_lens: vec4f,      // center and half size
-    nav_state: vec4f,     // how clear the lens is, its light at rest, opacity of it all
+    nav_state: vec4f,     // how clear the lens is, its light at rest, opacity of it all, its radius at rest
     nav_light: vec4f,     // the color of what's lit
     nav_items: array<vec4f, 5>,  // lit, motion, hover, value
     slots: array<vec4f, 8>,      // from, to, morph, x (ems)

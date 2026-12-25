@@ -31,8 +31,9 @@ pub const CARD: f32 = 60.;
 const CARD_RADIUS: f32 = 20.;
 const CARD_INSET: f32 = 8.;
 
-/// How tall the drop is, and what's left around the cover in it.
+/// How tall the drop is, its corners, and what's left around the cover in it.
 const TALL: f32 = 48.;
+const RADIUS: f32 = 18.;
 const INSET: f32 = 6.;
 const COVER: f32 = TALL - 2. * INSET;
 /// Its middle, from the bottom of the window.
@@ -330,7 +331,7 @@ pub fn floating(
         canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
-                let whole = |at: Bounds<gpui::Pixels>| Shape::new(at + bounds.origin, px(TALL / 2.));
+                let whole = |at: Bounds<gpui::Pixels>| Shape::new(at + bounds.origin, px(RADIUS));
                 glass::paint_over(&whole(at), &whole(ahead), Cut::Panel, 1., &theme, window);
             },
         )
@@ -382,7 +383,7 @@ pub fn floating(
                 .cursor_pointer()
                 .opacity(lit)
                 .on_click(on_model(&model, |m, cx| m.media(MediaCommand::PlayPause, cx)))
-                .child(cover(&song, COVER, COVER / 2., &theme)),
+                .child(cover(&song, COVER, RADIUS - INSET, &theme)),
         )
         .children(rest.into_iter().flatten());
     let whole = div().absolute().inset_0().child(glass.absolute().inset_0()).child(body);

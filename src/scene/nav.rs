@@ -1,7 +1,7 @@
-//! The bar that goes from page to page: a capsule of glass with a symbol for each
-//! page, and a lens that slides to the current one. At rest the lens is a pill lit
-//! from inside. On its way it clears up and bends the symbols it passes, and the
-//! one it lands on lights up and shows off.
+//! The bar that goes from page to page: a strip of glass with a symbol for each page,
+//! and a lens that slides to the current one. At rest the lens is a tile lit from
+//! inside, with the same corners as the bar. On its way it clears up and bends the
+//! symbols it passes, and the one it lands on lights up and shows off.
 
 use super::ClockState;
 use crate::motion::Spring;
@@ -11,11 +11,14 @@ pub const WIDTH: f32 = 56.0;
 /// From one symbol to the next.
 pub const STEP: f32 = 50.0;
 pub const HEIGHT: f32 = STEP * ITEMS as f32 + 2.0 * EDGE;
+pub const RADIUS: f32 = 18.0;
 /// Left free at both ends.
 const EDGE: f32 = 3.0;
 /// Half of the lens at rest, and how much bigger it is on its way.
 const HALF: f32 = 22.5;
 const SWELL: (f32, f32) = (9.5, 5.0);
+/// Of the lens at rest: its corners are as far from the bar's as its sides are.
+pub const LENS_RADIUS: f32 = RADIUS - (WIDTH / 2.0 - HALF);
 /// How long a symbol shows off.
 const MOTION: f32 = 0.75;
 const LEADING: f32 = 2.9;

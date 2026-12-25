@@ -327,7 +327,7 @@ fn tank_preview(dark: bool, ends: (bool, bool), width: f32, theme: &Theme) -> Di
                     .items_center()
                     .justify_center()
                     .size(px(8.))
-                    .child(div().size(px(size)).rounded_full().bg(color))
+                    .child(div().size(px(size)).rounded(px(size / 3.)).bg(color))
             };
             d.child(
                 div()
@@ -338,7 +338,7 @@ fn tank_preview(dark: bool, ends: (bool, bool), width: f32, theme: &Theme) -> Di
                     .flex_col()
                     .items_center()
                     .p(px(2.))
-                    .rounded_full()
+                    .rounded(px(5.))
                     .bg(with_alpha(if dark { gpui::black() } else { gpui::white() }, 0.3))
                     .border_1()
                     .border_color(with_alpha(gpui::white(), if dark { 0.4 } else { 0.9 }))

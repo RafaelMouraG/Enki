@@ -1,6 +1,6 @@
 //! Global actions, their shortcuts and the macOS menu bar.
 
-use gpui::{actions, App, Context, KeyBinding, Menu, MenuItem, SystemMenuType};
+use gpui::{actions, App, Context, KeyBinding, Menu, MenuItem, SystemMenuType, Window};
 
 use crate::{
     state::{model, Enki, Page, SettingsSection},
@@ -33,6 +33,23 @@ actions!(
 
 fn update(cx: &mut App, f: impl FnOnce(&mut Enki, &mut Context<Enki>)) {
     model(cx).update(cx, f);
+}
+
+/// Does something to the window with the keyboard.
+fn in_front(cx: &mut App, act: impl Fn(&mut Window) + 'static) {
+    // Later: its own shortcuts get here while it's busy with the key, and a busy
+    // window can't be reached.
+    cx.defer(move |cx| {
+        for window in cx.windows() {
+            window
+                .update(cx, |_, window, _| {
+                    if window.is_window_active() {
+                        act(window);
+                    }
+                })
+                .ok();
+        }
+    });
 }
 
 /// Shortcuts that are plain letters must not fire while typing.
@@ -99,27 +116,13 @@ pub fn register(cx: &mut App) {
         update(cx, |m, cx| m.navigate(Page::Tasks, cx));
     });
     cx.on_action(|_: &CloseWindow, cx| {
-        if let Some(window) = cx.active_window() {
-            window
-                .update(cx, |_, window, _| {
-                    crate::native::glass_cleanup(window);
-                    window.remove_window();
-                })
-                .ok();
-        }
+        in_front(cx, |window| {
+            crate::native::glass_cleanup(window);
+            window.remove_window();
+        })
     });
-    cx.on_action(|_: &Minimize, cx| {
-        if let Some(window) = cx.active_window() {
-            window
-                .update(cx, |_, window, _| window.minimize_window())
-                .ok();
-        }
-    });
-    cx.on_action(|_: &Zoom, cx| {
-        if let Some(window) = cx.active_window() {
-            window.update(cx, |_, window, _| window.zoom_window()).ok();
-        }
-    });
+    cx.on_action(|_: &Minimize, cx| in_front(cx, |window| window.minimize_window()));
+    cx.on_action(|_: &Zoom, cx| in_front(cx, |window| window.zoom_window()));
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());

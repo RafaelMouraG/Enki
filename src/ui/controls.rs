@@ -1,20 +1,20 @@
-//! What sets values. Switches and sliders are a groove in the glass, with a lit drop
-//! of the accent color that runs along it.
+//! What sets values. A switch is a groove in the glass that lights up like a tile, with
+//! a block in it that goes from side to side. In a slider the light goes as far as its
+//! value.
 
 use std::{rc::Rc, time::Instant};
 
 use gpui::{
-    canvas, div, linear_color_stop, linear_gradient, point, prelude::*, px, AnyElement, App,
-    Bounds, BoxShadow, ClickEvent, Corners, CursorStyle, DispatchPhase, ElementId, Entity, Hitbox,
-    HitboxBehavior, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    SharedString, Window,
+    canvas, div, point, prelude::*, px, AnyElement, App, Bounds, BoxShadow, ClickEvent, Corners,
+    CursorStyle, DispatchPhase, ElementId, Entity, Hitbox, HitboxBehavior, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, SharedString, Window,
 };
 
 use crate::{
     assets::Icon,
     motion::Spring,
     native::{self, Haptic},
-    theme::{mix_hsla, tabular_font, with_alpha, Theme},
+    theme::{mix_hsla, radius, tabular_font, with_alpha, Theme},
     ui::{
         components::{icon_button, icon_sized, ClickHandler, Symbol},
         glass,
@@ -22,18 +22,22 @@ use crate::{
     },
 };
 
-/// Between a groove and its drop.
+/// Between a groove and what's in it, and the corners of both.
 const INSET: f32 = 3.;
+const GROOVE: f32 = 9.;
+const BLOCK: f32 = GROOVE - INSET;
 const SWITCH: (f32, f32) = (46., 26.);
-/// How far the drop of a switch reaches for the other side while it's held.
+/// How far the block of a switch reaches for the other side while it's held.
 const REACH: f32 = 5.;
 pub const SLIDER_WIDTH: f32 = 260.;
 const SLIDER_HEIGHT: f32 = 26.;
-const SLIDER_DROP: f32 = 34.;
+/// What's lit at the first stop: a tile with the grip in the middle.
+const LEAST: f32 = SLIDER_HEIGHT - 2. * INSET;
+const GRIP: (f32, f32) = (4., 12.);
 const STEPPER: f32 = 34.;
 
-/// What a drop remembers between frames.
-struct Droplet {
+/// What something in a groove remembers between frames.
+struct Slide {
     flow: Flow,
     /// 1 where it's lit, 0 where it's off.
     lit: Spring,
@@ -45,7 +49,7 @@ struct Droplet {
     last: Instant,
 }
 
-impl Droplet {
+impl Slide {
     fn new() -> Self {
         Self {
             flow: Flow::new(),
@@ -59,7 +63,7 @@ impl Droplet {
 
     /// Finds the one that goes with this key, or makes it.
     fn keyed(id: &SharedString, window: &mut Window, cx: &mut App) -> Entity<Self> {
-        let key = ElementId::Name(format!("{id}-drop").into());
+        let key = ElementId::Name(format!("{id}-slide").into());
         window.use_keyed_state(key, cx, |_, _| Self::new())
     }
 
@@ -92,30 +96,30 @@ impl Droplet {
     }
 }
 
-/// Tells a drop when the button goes down on it and up again. `on_hold` gets where
-/// that was, and so does `on_drag` until it's up.
+/// Tells it when the button goes down on it and up again. `on_hold` gets where that
+/// was, and so does `on_drag` until it's up.
 fn hold(
-    drop: &Entity<Droplet>,
+    slide: &Entity<Slide>,
     hitbox: Hitbox,
     window: &mut Window,
     on_hold: impl Fn(Pixels, &mut App) + 'static,
     on_drag: impl Fn(Pixels, &mut App) + 'static,
 ) {
     window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
-    let held = drop.clone();
+    let held = slide.clone();
     window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
         if phase == DispatchPhase::Bubble
             && event.button == MouseButton::Left
             && hitbox.is_hovered(window)
         {
-            held.update(cx, |drop, cx| {
-                drop.held.target = 1.;
+            held.update(cx, |slide, cx| {
+                slide.held.target = 1.;
                 cx.notify();
             });
             on_hold(event.position.x, cx);
         }
     });
-    let held = drop.clone();
+    let held = slide.clone();
     window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
         if phase == DispatchPhase::Bubble
             && held.read(cx).held.target > 0.
@@ -124,13 +128,13 @@ fn hold(
             on_drag(event.position.x, cx);
         }
     });
-    let held = drop.clone();
+    let held = slide.clone();
     window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
         // Whoever gets the click may end it there.
         if phase == DispatchPhase::Capture && held.read(cx).held.target > 0. {
-            held.update(cx, |drop, cx| {
-                drop.held.target = 0.;
-                drop.drag = None;
+            held.update(cx, |slide, cx| {
+                slide.held.target = 0.;
+                slide.drag = None;
                 cx.notify();
             });
         }
@@ -150,28 +154,29 @@ pub fn toggle(
     let drawn = canvas(
         move |bounds, window, cx| {
             let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-            (Droplet::keyed(&key, window, cx), hitbox)
+            (Slide::keyed(&key, window, cx), hitbox)
         },
-        move |bounds, (drop, hitbox), window, cx| {
-            let round = height - 2. * INSET;
+        move |bounds, (slide, hitbox), window, cx| {
+            let side = height - 2. * INSET;
             let place = |held: f32| {
                 let reach = REACH * held;
                 let (left, right) = if on {
-                    (width - INSET - round - reach, width - INSET)
+                    (width - INSET - side - reach, width - INSET)
                 } else {
-                    (INSET, INSET + round + reach)
+                    (INSET, INSET + side + reach)
                 };
                 [left, INSET, right, height - INSET]
             };
-            let (at, lit) = drop.update(cx, |drop, _| {
-                if drop.step(usize::from(on), on, place, theme.reduce_motion) {
+            let (at, lit) = slide.update(cx, |slide, _| {
+                if slide.step(usize::from(on), on, place, theme.reduce_motion) {
                     window.request_animation_frame();
                 }
-                (drop.flow.at(), drop.lit.value)
+                (slide.flow.at(), slide.lit.value)
             });
-            paint_groove(bounds, lit, &theme, window);
-            paint_drop(within(bounds, at), lit, &theme, window);
-            hold(&drop, hitbox, window, |_, _| {}, |_, _| {});
+            paint_groove(bounds, &theme, window);
+            glass::paint_lit(bounds, px(GROOVE), lit, &theme, window);
+            paint_block(within(bounds, at), px(BLOCK), lit, &theme, window);
+            hold(&slide, hitbox, window, |_, _| {}, |_, _| {});
         },
     );
     div()
@@ -189,8 +194,8 @@ pub fn toggle(
         .into_any_element()
 }
 
-/// A groove with a dot for each stop. The drop goes from stop to stop, with a
-/// trackpad tick at each one.
+/// A groove with a dot for each stop. It's lit up to its value, where there's a grip
+/// that goes from stop to stop with a trackpad tick at each one.
 pub fn slider(
     id: impl Into<SharedString>,
     stops: usize,
@@ -200,52 +205,42 @@ pub fn slider(
     on_change: impl Fn(usize, &mut App) + 'static,
 ) -> AnyElement {
     let (id, theme) = (id.into(), theme.clone());
-    let width = width.max(SLIDER_DROP + 24.);
+    let width = width.max(LEAST + 38.);
     let last = stops.max(2) - 1;
     let value = value.min(last);
-    let first = INSET + SLIDER_DROP / 2.;
+    let first = INSET + LEAST / 2.;
     let span = width - 2. * first;
     let middle = move |stop: usize| first + span * stop as f32 / last as f32;
 
     let drawn = canvas(
         move |bounds, window, cx| {
             let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-            (Droplet::keyed(&id, window, cx), hitbox)
+            (Slide::keyed(&id, window, cx), hitbox)
         },
-        move |bounds, (drop, hitbox), window, cx| {
-            let place = |held: f32| {
-                let (half, out) = (SLIDER_DROP / 2. + 2. * held, INSET - held);
-                [middle(value) - half, out, middle(value) + half, SLIDER_HEIGHT - out]
-            };
-            let at = drop.update(cx, |drop, _| {
-                if drop.step(value, true, place, theme.reduce_motion) {
+        move |bounds, (slide, hitbox), window, cx| {
+            let place =
+                |_: f32| [INSET, INSET, middle(value) + LEAST / 2., SLIDER_HEIGHT - INSET];
+            let (at, held) = slide.update(cx, |slide, _| {
+                if slide.step(value, true, place, theme.reduce_motion) {
                     window.request_animation_frame();
                 }
-                drop.flow.at()
+                (slide.flow.at(), slide.held.value)
             });
-            paint_groove(bounds, 0., &theme, window);
-            let [left, _, right, _] = at;
-            let before = [INSET, INSET, right.max(INSET), SLIDER_HEIGHT - INSET];
-            let (faint, strong) = if theme.is_dark { (0.10, 0.62) } else { (0.14, 0.5) };
-            let shine = linear_gradient(
-                90.,
-                linear_color_stop(with_alpha(theme.accent, faint), 0.),
-                linear_color_stop(with_alpha(theme.accent, strong), 1.),
-            );
-            let round = px(SLIDER_HEIGHT / 2. - INSET);
-            glass::paint_fill(within(bounds, before), round, shine, window);
+            paint_groove(bounds, &theme, window);
+            let y = SLIDER_HEIGHT / 2.;
             for stop in 0..=last {
                 let x = middle(stop);
-                // The ones under the drop would shine through its edge.
-                if x > left - 3. && x < right + 3. {
-                    continue;
+                if x > at[2] + 3. {
+                    let dot = within(bounds, [x - 1.5, y - 1.5, x + 1.5, y + 1.5]);
+                    let ink = with_alpha(theme.text, 0.28);
+                    glass::paint_fill(dot, px(1.5), ink, window);
                 }
-                let ink = with_alpha(theme.text, if x < left { 0.55 } else { 0.28 });
-                let y = SLIDER_HEIGHT / 2.;
-                let dot = within(bounds, [x - 1.5, y - 1.5, x + 1.5, y + 1.5]);
-                glass::paint_fill(dot, px(1.5), ink, window);
             }
-            paint_drop(within(bounds, at), 1., &theme, window);
+            glass::paint_lit(within(bounds, at), px(BLOCK), 1., &theme, window);
+            let x = at[2] - LEAST / 2.;
+            let (half_w, half_h) = (GRIP.0 / 2. + 0.5 * held, GRIP.1 / 2. + 1.5 * held);
+            let grip = within(bounds, [x - half_w, y - half_h, x + half_w, y + half_h]);
+            paint_block(grip, px(half_w), 1., &theme, window);
 
             let stop_at = move |x: Pixels| {
                 let along = (f32::from(x - bounds.left()) - first) / span;
@@ -253,11 +248,11 @@ pub fn slider(
             };
             // Says so once for each stop on the way.
             let go = {
-                let drop = drop.clone();
+                let slide = slide.clone();
                 Rc::new(move |x: Pixels, cx: &mut App| {
                     let stop = stop_at(x);
-                    let before = drop.read(cx).drag.unwrap_or(value);
-                    drop.update(cx, |drop, _| drop.drag = Some(stop));
+                    let before = slide.read(cx).drag.unwrap_or(value);
+                    slide.update(cx, |slide, _| slide.drag = Some(stop));
                     if stop != before {
                         native::haptic(Haptic::LevelChange);
                         on_change(stop, cx);
@@ -266,7 +261,7 @@ pub fn slider(
             };
             let along = go.clone();
             hold(
-                &drop,
+                &slide,
                 hitbox,
                 window,
                 move |x, cx| go(x, cx),
@@ -291,49 +286,33 @@ fn within(bounds: Bounds<Pixels>, [left, top, right, bottom]: [f32; 4]) -> Bound
     )
 }
 
-fn paint_groove(bounds: Bounds<Pixels>, lit: f32, theme: &Theme, window: &mut Window) {
-    let round = bounds.size.height / 2.;
-    let (shade, glow) = if theme.is_dark { (0.30, 0.20) } else { (0.08, 0.20) };
-    glass::paint_fill(bounds, round, with_alpha(gpui::black(), shade), window);
-    if lit > 0.01 {
-        let tint = with_alpha(theme.accent, glow * lit.min(1.));
-        glass::paint_fill(bounds, round, tint, window);
-    }
-    glass::paint_rim(bounds, round, 0.75, theme, window);
+fn paint_groove(bounds: Bounds<Pixels>, theme: &Theme, window: &mut Window) {
+    let shade = if theme.is_dark { 0.30 } else { 0.08 };
+    glass::paint_fill(bounds, px(GROOVE), with_alpha(gpui::black(), shade), window);
+    glass::paint_rim(bounds, px(GROOVE), 0.75, theme, window);
 }
 
-/// Shines on its groove, and a little beyond.
-fn paint_drop(bounds: Bounds<Pixels>, lit: f32, theme: &Theme, window: &mut Window) {
+/// What moves in a groove. It has the light of the symbols.
+fn paint_block(
+    bounds: Bounds<Pixels>,
+    radius: Pixels,
+    lit: f32,
+    theme: &Theme,
+    window: &mut Window,
+) {
     let lit = lit.clamp(0., 1.);
-    let round = bounds.size.height / 2.;
-    let shadow = |color: Hsla, blur: f32, down: f32| BoxShadow {
-        color,
-        offset: point(px(0.), px(down)),
-        blur_radius: px(blur),
+    let shadow = BoxShadow {
+        color: with_alpha(gpui::black(), 0.22),
+        offset: point(px(0.), px(1.)),
+        blur_radius: px(3.),
         spread_radius: px(0.),
     };
-    let (near, far) = if theme.is_dark { (0.65, 0.40) } else { (0.40, 0.18) };
-    let shadows = [
-        shadow(with_alpha(gpui::black(), 0.22 * (1. - 0.6 * lit)), 4., 1.),
-        shadow(with_alpha(theme.accent, near * lit), 10., 0.),
-        shadow(with_alpha(theme.accent, far * lit), 26., 0.),
-    ];
     // GPUI doesn't count what's blurred, and what comes next has to go above it.
-    window.paint_layer(bounds.dilate(px(28.)), |window| {
-        window.paint_shadows(bounds, Corners::all(round), &shadows)
+    window.paint_layer(bounds.dilate(px(10.)), |window| {
+        window.paint_shadows(bounds, Corners::all(radius), &[shadow])
     });
     let off = with_alpha(gpui::white(), if theme.is_dark { 0.42 } else { 1. });
-    let color = mix_hsla(off, theme.accent, lit);
-    glass::paint_fill(bounds, round, color, window);
-    let shine = linear_gradient(
-        165.,
-        linear_color_stop(with_alpha(gpui::white(), 0.28), 0.),
-        linear_color_stop(with_alpha(gpui::white(), 0.), 0.75),
-    );
-    glass::paint_fill(bounds, round, shine, window);
-    if theme.is_dark {
-        glass::paint_rim(bounds, round, 0.9, theme, window);
-    }
+    glass::paint_fill(bounds, radius, mix_hsla(off, theme.lit.mark, lit), window);
 }
 
 /// `−  8  +`. A side without anything to do has reached its end.
@@ -374,8 +353,8 @@ pub fn stepper(
         .items_center()
         .h(px(STEPPER))
         .px(px(4.))
-        .rounded_full()
-        .child(glass::knob(px(STEPPER / 2.), false, None, theme))
+        .rounded(radius::TILE)
+        .child(glass::knob(radius::TILE, false, None, theme))
         .child(less)
         .child(
             div()
@@ -399,17 +378,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_drop_appears_in_place_and_swells_while_held() {
-        let mut drop = Droplet::new();
+    fn it_appears_in_place_and_swells_while_held() {
+        let mut slide = Slide::new();
         let place = |held: f32| [10. - held, 0., 30. + held, 20.];
-        assert!(!drop.step(1, true, place, false));
-        assert_eq!((drop.flow.at(), drop.lit.value), ([10., 0., 30., 20.], 1.));
-        drop.held.target = 1.;
-        assert!(drop.step(1, true, place, false));
-        let at = drop.flow.at();
+        assert!(!slide.step(1, true, place, false));
+        assert_eq!((slide.flow.at(), slide.lit.value), ([10., 0., 30., 20.], 1.));
+        slide.held.target = 1.;
+        assert!(slide.step(1, true, place, false));
+        let at = slide.flow.at();
         assert!(at[0] < 10. && at[2] > 30., "{at:?}");
         // At once, with less motion.
-        assert!(!drop.step(0, false, |_| [0., 0., 20., 20.], true));
-        assert_eq!((drop.flow.at(), drop.lit.value), ([0., 0., 20., 20.], 0.));
+        assert!(!slide.step(0, false, |_| [0., 0., 20., 20.], true));
+        assert_eq!((slide.flow.at(), slide.lit.value), ([0., 0., 20., 20.], 0.));
     }
 }

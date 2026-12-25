@@ -164,7 +164,8 @@ impl Nav {
         self.edges.iter().all(|edge| edge.settled(0.05))
             && self.clear.settled(0.004)
             && self.presence.settled(0.004)
-            && self.left.settled(0.004)
+            // Follows the timer, a hair behind.
+            && self.left.settled(0.01)
             && self.lit.iter().chain(&self.hover).all(|s| s.settled(0.004))
             && self.motion.iter().all(|t| *t >= 1.0)
     }

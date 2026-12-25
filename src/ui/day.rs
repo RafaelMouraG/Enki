@@ -95,7 +95,7 @@ pub fn day(
         let dt = now.saturating_duration_since(pointed.last).as_secs_f32();
         pointed.last = now;
         let moving = pointed.tip.step(dt.min(1. / 24.), theme.reduce_motion);
-        (moving, pointed.tip.render(width, theme))
+        (moving, pointed.tip.render(width, theme, window))
     });
     if moving {
         window.request_animation_frame();
@@ -159,7 +159,7 @@ pub fn day(
 fn circles(today: &Today, step: f32, radius: f32, theme: &Theme) -> AnyElement {
     let places = today.day.places();
     let (done, filling) = (today.day.done as usize, today.filling);
-    let (full, outline) = (theme.accent_text, with_alpha(theme.text_faint, 0.7));
+    let (full, outline) = (theme.lit.mark, with_alpha(theme.text_faint, 0.7));
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {

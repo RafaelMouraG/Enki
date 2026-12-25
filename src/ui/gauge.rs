@@ -5,7 +5,7 @@
 use gpui::{
     canvas, div, fill, point, prelude::*, px, size, AnyElement, App, Bounds, CursorStyle,
     DispatchPhase, ElementId, Entity, HitboxBehavior, Hsla, MouseButton, MouseDownEvent,
-    MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, SharedString, TextRun, Window,
+    MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Window,
 };
 
 use crate::{
@@ -13,7 +13,7 @@ use crate::{
     scene::{glass::Cut, GaugeBox, Tank, GAUGE_MINUTES},
     state::Enki,
     theme::{tabular_font, with_alpha, Theme},
-    ui::{glass, water::Tide},
+    ui::{glass, shaped, water::Tide},
 };
 
 /// Width of the strip that shows the scale and can be dragged.
@@ -172,11 +172,11 @@ pub fn gauge(
             .items_center()
             .h(px(28.))
             .px(px(12.))
-            .rounded_full()
+            .rounded(px(9.))
             .whitespace_nowrap()
             .text_size(px(12.5))
             .text_color(theme.text)
-            .child(glass::pane("gauge-hint", px(14.), Cut::Panel, None, theme))
+            .child(glass::pane("gauge-hint", px(9.), Cut::Panel, None, theme))
             .child(div().relative().child("Arraste"))
     });
     div()
@@ -222,18 +222,7 @@ fn label(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let text: SharedString = minutes.to_string().into();
-    let run = TextRun {
-        len: text.len(),
-        font: tabular_font(),
-        color,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let line = window
-        .text_system()
-        .shape_line(text, px(10.), &[run], None);
+    let line = shaped(minutes.to_string(), 10., tabular_font(), color, window);
     let height = px(14.);
     let origin = point(at.x - line.width + px(2.), at.y - height / 2.);
     let _ = line.paint(origin, height, window, cx);

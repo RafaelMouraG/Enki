@@ -13,6 +13,7 @@
 //! - [`beads`] lays out the day's sessions on the tank's floor
 //! - [`glass`] is what panes in front of it are made of
 //! - [`nav`] is the bar that goes from page to page
+//! - [`song`] is what's playing, as a liquid in the player's glass
 
 pub mod beads;
 pub mod glass;
@@ -21,6 +22,7 @@ pub mod gpu;
 mod look;
 pub mod nav;
 pub mod sim;
+pub mod song;
 pub mod stage;
 mod wave;
 
@@ -33,7 +35,7 @@ use serde::{Deserialize, Serialize};
 
 pub use beads::{BeadsBox, Day};
 pub use glyphs::CAP_HEIGHT;
-pub use look::{water_tones, Look};
+pub use look::{liquid, on_screen, water_tones, Look};
 pub use stage::{Output, Stage, Wall};
 
 /// Cleared when a scene couldn't be drawn on this machine.
@@ -181,11 +183,14 @@ pub struct SceneInput {
     pub gauge: Option<GaugeBox>,
     pub beads: Option<BeadsBox>,
     pub nav: Option<nav::NavBox>,
+    pub song: Option<song::SongBox>,
     /// 1 turns the scene into a soft backdrop for other pages.
     pub calm: f32,
     pub reduce_motion: bool,
     /// Whether the window is the one being used.
     pub active: bool,
+    /// How many frames a second its display shows.
+    pub refresh: f32,
     pub quality: Quality,
     /// Overrides the tank's extent, for the mini window.
     pub tank: Option<Tank>,
@@ -210,9 +215,11 @@ impl Default for SceneInput {
             gauge: None,
             beads: None,
             nav: None,
+            song: None,
             calm: 0.0,
             reduce_motion: false,
             active: true,
+            refresh: 60.0,
             quality: Quality::High,
             tank: None,
         }

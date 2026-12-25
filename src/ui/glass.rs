@@ -9,19 +9,20 @@
 //!
 //! Without the scene the first two are macOS's own glass, or drawn.
 
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, rc::Rc, time::Instant};
 
 use gpui::{
     canvas, linear_color_stop, linear_gradient, point, prelude::*, px, quad, size, AnyElement,
-    Background, BorderStyle, Bounds, ContentMask, Corners, Hsla, Pixels, Point, SharedString,
-    UnderlineStyle, Window,
+    Background, BorderStyle, Bounds, BoxShadow, ContentMask, Corners, Hsla, Pixels, Point,
+    SharedString, UnderlineStyle, Window,
 };
 
 use crate::{
     native::{self, GlassStyle},
     scene::{
-        self,
-        glass::{Cut, Pane},
+        self, Stage,
+        glass::{Cut, Pane, Pour},
+        song::SongBox,
     },
     theme::{with_alpha, Theme},
     ui::water,
@@ -29,6 +30,16 @@ use crate::{
 
 /// How much of the pointer's light something has, 0..=1.
 pub type Lift = Rc<Cell<f32>>;
+
+/// A song for glass to hold, as a liquid that shows how far it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Filling {
+    pub pour: Pour,
+    pub song: SongBox,
+    /// Its front, what's right behind that and how it starts, for where the scene can't
+    /// pour it.
+    pub tones: [Hsla; 3],
+}
 
 /// Goes first inside a `relative` container with the same corner radius.
 pub fn pane(
@@ -38,7 +49,28 @@ pub fn pane(
     lift: Option<Lift>,
     theme: &Theme,
 ) -> AnyElement {
-    let (key, theme) = (key.into(), theme.clone());
+    holding(key.into(), radius, cut, lift, None, theme)
+}
+
+/// A pane with a song in it.
+pub fn vessel(
+    key: impl Into<SharedString>,
+    radius: Pixels,
+    filling: Filling,
+    theme: &Theme,
+) -> AnyElement {
+    holding(key.into(), radius, Cut::Panel, None, Some(filling), theme)
+}
+
+fn holding(
+    key: SharedString,
+    radius: Pixels,
+    cut: Cut,
+    lift: Option<Lift>,
+    filling: Option<Filling>,
+    theme: &Theme,
+) -> AnyElement {
+    let theme = theme.clone();
     fill(move |bounds, window| {
         // The scene doesn't clip anything.
         let visible = bounds.intersect(&window.content_mask().bounds);
@@ -49,12 +81,25 @@ pub fn pane(
             if let Some((stage, offset)) = water::behind(window) {
                 let lift = lift.as_ref().map_or(0., |lift| lift.get());
                 let pane = Pane::new(rect(visible - offset), radius.into(), cut);
-                stage.place_glass(pane.lifted(lift));
+                place(pane.lifted(lift), filling, &stage);
                 return;
             }
         }
         backing(&key, bounds, radius, cut != Cut::Menu, &theme, window);
+        if let Some(filling) = filling {
+            paint_song(bounds, radius, &filling, window);
+        }
     })
+}
+
+fn place(pane: Pane, filling: Option<Filling>, stage: &Stage) {
+    stage.place_glass(match filling {
+        Some(filling) => {
+            stage.place_song(filling.song);
+            pane.holding(filling.pour)
+        }
+        None => pane,
+    });
 }
 
 /// The backing of a card. Goes first inside a `relative` container with the same
@@ -81,19 +126,110 @@ pub fn knob(radius: Pixels, shy: bool, lift: Option<Lift>, theme: &Theme) -> Any
     })
 }
 
-/// Goes on the backing of a card that's the chosen one: the accent color shines in it.
-pub fn lit(radius: Pixels, theme: &Theme) -> AnyElement {
+/// The backing of something small in front of everything else. Goes first inside a
+/// container with the same corner radius.
+pub fn tile(radius: Pixels, theme: &Theme) -> AnyElement {
     let theme = theme.clone();
     fill(move |bounds, window| {
-        let (from, to) = if theme.is_dark { (0.34, 0.10) } else { (0.26, 0.10) };
-        let shine = linear_gradient(
-            160.,
-            linear_color_stop(with_alpha(theme.accent, from), 0.),
-            linear_color_stop(with_alpha(theme.accent, to), 1.),
-        );
-        paint_fill(bounds, radius, shine, window);
-        paint_line(bounds, radius, with_alpha(theme.accent, 0.75), window);
+        // The scene doesn't clip anything.
+        let visible = bounds.intersect(&window.content_mask().bounds);
+        if !visible.is_empty() {
+            let at = Shape::new(visible, radius);
+            paint_over(&at, Cut::Menu, 1., &theme, window);
+        }
     })
+}
+
+/// Goes on glass that's the chosen one, or on: see [`paint_lit`].
+pub fn lit(radius: Pixels, lit: f32, theme: &Theme) -> AnyElement {
+    let theme = theme.clone();
+    fill(move |bounds, window| paint_lit(bounds, radius, lit, &theme, window))
+}
+
+/// A tile that's lit from inside, like the one in the bar of pages. `lit` is how much,
+/// 0..=1.
+pub fn paint_lit(
+    bounds: Bounds<Pixels>,
+    radius: Pixels,
+    lit: f32,
+    theme: &Theme,
+    window: &mut Window,
+) {
+    let lit = lit.clamp(0., 1.);
+    if lit < 0.01 || bounds.is_empty() {
+        return;
+    }
+    let with = |color: Hsla| with_alpha(color, color.a * lit);
+    paint_fill(bounds, radius, with(theme.lit.edge), window);
+    // Nothing GPUI has fades out from the middle except for shadows, so the light is
+    // one, small enough to be gone at the corners.
+    let least = bounds.size.width.min(bounds.size.height);
+    let glow = BoxShadow {
+        color: with(theme.lit.core),
+        offset: point(px(0.), px(0.)),
+        blur_radius: least * 0.225,
+        spread_radius: -least * 0.1,
+    };
+    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+        window.paint_layer(bounds, |window| {
+            window.paint_shadows(bounds, Corners::all(least * 0.36), &[glow])
+        })
+    });
+    paint_rim(bounds, radius, 0.9 * lit, theme, window);
+}
+
+/// Goes on glass that's filled with light from the left, up to `level` of its width.
+pub fn level(radius: Pixels, level: f32, theme: &Theme) -> AnyElement {
+    let lit = theme.lit;
+    let start = with_alpha(lit.edge, lit.edge.a * 0.35);
+    // Words may lie across it.
+    let line = with_alpha(lit.mark, 0.5);
+    fill(move |bounds, window| paint_up_to(bounds, radius, level, [start, lit.core], line, window))
+}
+
+/// Fills a tile up to `level` of its width, with a line where that is.
+fn paint_up_to(
+    bounds: Bounds<Pixels>,
+    radius: Pixels,
+    level: f32,
+    [start, end]: [Hsla; 2],
+    line: Hsla,
+    window: &mut Window,
+) {
+    let level = level.clamp(0., 1.);
+    if level < 0.005 || bounds.is_empty() {
+        return;
+    }
+    let front = bounds.size.width * level;
+    let filled = Bounds::new(bounds.origin, size(front, bounds.size.height));
+    window.with_content_mask(Some(ContentMask { bounds: filled }), |window| {
+        let light = linear_gradient(
+            90.,
+            linear_color_stop(start, 0.),
+            linear_color_stop(end, level),
+        );
+        paint_fill(bounds, radius, light, window);
+    });
+    if level < 0.99 {
+        let at = bounds.origin + point(front - px(1.5), px(0.));
+        let there = Bounds::new(at, size(px(1.5), bounds.size.height));
+        paint_fill(there, px(0.75), line, window);
+    }
+}
+
+/// A song without the scene: its liquid lies still, up to where the song is.
+fn paint_song(bounds: Bounds<Pixels>, radius: Pixels, filling: &Filling, window: &mut Window) {
+    let SongBox {
+        playing,
+        playhead,
+        held,
+    } = filling.song;
+    let share = held.or(playhead.map(|playhead| playhead.share(Instant::now())));
+    let start = (filling.pour.start / f32::from(bounds.size.width)).min(1.);
+    let level = start + (1. - start) * share.unwrap_or(1.);
+    let there = if playing { 0.9 } else { 0.6 };
+    let [line, near, far] = filling.tones.map(|tone| with_alpha(tone, there));
+    paint_up_to(bounds, radius, level, [far, near], line, window);
 }
 
 /// Paints across the container it's in.
@@ -279,6 +415,7 @@ pub struct Shape {
     pub radius: Pixels,
     pub other: Option<(Bounds<Pixels>, Pixels)>,
     pub join: f32,
+    pub filling: Option<Filling>,
 }
 
 impl Shape {
@@ -288,6 +425,14 @@ impl Shape {
             radius,
             other: None,
             join: 0.,
+            filling: None,
+        }
+    }
+
+    pub fn holding(self, filling: Filling) -> Self {
+        Self {
+            filling: Some(filling),
+            ..self
         }
     }
 
@@ -435,11 +580,9 @@ fn paint_shadow(shape: &Shape, alpha: f32, theme: &Theme, window: &mut Window) {
     });
 }
 
-/// Glass in front of whatever was painted before it. `ahead` is what it will look
-/// like in a frame, which is when the scene gets to it.
+/// Glass in front of whatever was painted before it.
 pub fn paint_over(
     shape: &Shape,
-    ahead: &Shape,
     cut: Cut,
     alpha: f32,
     theme: &Theme,
@@ -450,15 +593,18 @@ pub fn paint_over(
         paint_shadow(shape, alpha, theme, window);
         let fill = with_alpha(theme.popover, theme.popover.a * alpha);
         paint_fill(shape.bounds, shape.radius, fill, window);
+        if let Some(filling) = &shape.filling {
+            paint_song(shape.bounds, shape.radius, filling, window);
+        }
         paint_rim(shape.bounds, shape.radius, alpha, theme, window);
         return;
     };
     clear(shape, alpha, theme, window);
-    let mut pane = Pane::new(rect(ahead.bounds - offset), ahead.radius.into(), cut);
-    if let Some((other, radius)) = ahead.other {
-        pane = pane.joined(rect(other - offset), radius.into(), ahead.join);
+    let mut pane = Pane::new(rect(shape.bounds - offset), shape.radius.into(), cut);
+    if let Some((other, radius)) = shape.other {
+        pane = pane.joined(rect(other - offset), radius.into(), shape.join);
     }
-    stage.place_glass(pane.faded(alpha));
+    place(pane.faded(alpha), shape.filling, &stage);
 }
 
 #[cfg(test)]

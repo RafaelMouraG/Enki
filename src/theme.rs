@@ -5,9 +5,41 @@ use gpui::{px, rgb, App, BoxShadow, Font, FontFeatures, FontWeight, Global, Hsla
 use std::sync::Arc;
 
 use crate::{
-    color::Oklch,
+    scene::{on_screen, Look},
     settings::{ColorScheme, Glass, Settings},
 };
+
+/// What's current or on is lit from inside, like the tile in the bar of pages. The
+/// light has the color of the water, so it changes with it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lit {
+    /// In the middle of a tile, and what's left of it at the edges.
+    pub core: Hsla,
+    pub edge: Hsla,
+    /// The part of a symbol that lights up.
+    pub mark: Hsla,
+}
+
+impl Lit {
+    fn new(accent: Hsla, is_dark: bool) -> Self {
+        let look = Look::new(accent, is_dark, gpui::black(), 0.);
+        let water: [f32; 3] = std::array::from_fn(|ix| (look.mid[ix] + look.shallow[ix]) / 2.);
+        // The same as in glass.wgsl: light in the dark, a tint under dark symbols.
+        let most = water.iter().copied().fold(1e-3, f32::max);
+        let at = |fill: f32| {
+            on_screen(if is_dark {
+                water.map(|c| c * fill)
+            } else {
+                water.map(|c| 1. + (c / most - 1.) * fill * 1.3)
+            })
+        };
+        Self {
+            core: at(0.52),
+            edge: with_alpha(at(0.26), if is_dark { 0.9 } else { 0.8 }),
+            mark: on_screen(look.mark),
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Theme {
@@ -24,11 +56,9 @@ pub struct Theme {
     pub drawn_glass: bool,
 
     pub window_bg: Hsla,
-    pub surface: Hsla,
     /// Cards that aren't glass.
     pub card: Hsla,
     pub surface_hover: Hsla,
-    pub surface_active: Hsla,
     pub control: Hsla,
     /// Menus: always opaque, whatever is behind them.
     pub popover: Hsla,
@@ -41,11 +71,9 @@ pub struct Theme {
 
     pub accent: Hsla,
     pub accent_soft: Hsla,
-    /// Accent tuned for text/links on the window background.
-    pub accent_text: Hsla,
-    /// Water or an image shows through the pages.
-    pub over_image: bool,
-    pub on_accent: Hsla,
+    pub lit: Lit,
+    /// It's a break: the water, and what's lit like it, are of another color.
+    pub resting: bool,
     /// Breaks use a calmer color than focus.
     pub rest: Hsla,
     pub danger: Hsla,
@@ -67,8 +95,6 @@ pub struct Theme {
     pub glass_highlight: Hsla,
     /// Darkens native glass in dark mode so text on it stays readable.
     pub glass_tint: Option<Hsla>,
-    /// Selected row or segment; see-through on glass.
-    pub selected_bg: Hsla,
 }
 
 impl Global for Theme {}
@@ -77,11 +103,19 @@ pub const UI_FONT: &str = ".SystemUIFont";
 /// The clock's own typeface, for headings and large numbers.
 pub const DISPLAY_FONT: &str = "Rounded Mplus 1c";
 
+/// Everything made of glass is as square as the bar of pages: corners take about a
+/// third of what they're on. Nested ones run alongside each other. Round is for
+/// what's made of water.
 pub mod radius {
     use gpui::{px, Pixels};
-    pub const SM: Pixels = px(6.);
-    pub const MD: Pixels = px(8.);
-    pub const LG: Pixels = px(12.);
+    /// Buttons and other things about 34 pixels tall.
+    pub const TILE: Pixels = px(11.);
+    pub const CARD: Pixels = px(18.);
+
+    /// For something this tall.
+    pub fn of(side: f32) -> Pixels {
+        px((side * 0.32).round())
+    }
 }
 
 impl Theme {
@@ -95,6 +129,7 @@ impl Theme {
         wallpaper_tint: Option<Rgba>,
         has_native_video: bool,
         scene: bool,
+        resting: bool,
     ) -> Self {
         let is_dark = match settings.color_scheme {
             ColorScheme::System => system_dark,
@@ -144,6 +179,8 @@ impl Theme {
         };
 
         let accent: Hsla = accent_rgb.into();
+        let rest: Hsla = rgb(if is_dark { 0x6fd3a0 } else { 0x2fa86c }).into();
+        let lit = Lit::new(if resting { rest } else { accent }, is_dark);
 
         if is_dark {
             Theme {
@@ -154,10 +191,8 @@ impl Theme {
                 native_backdrop,
                 drawn_glass,
                 window_bg: t(0x14181d),
-                surface: t(0x1c2126),
                 card: with_alpha(t(0x1c2126), if translucent { 0.62 } else { 1.0 }),
                 surface_hover: panel(0x23282e, 0.07),
-                surface_active: panel(0x2a2f35, 0.13),
                 control: panel(0x242a30, 0.09),
                 popover: t(0x242a30),
                 border: panel(0x272c32, 0.09),
@@ -167,10 +202,9 @@ impl Theme {
                 text_faint: quiet(0x6c737b, 0.58),
                 accent,
                 accent_soft: with_alpha(accent, 0.16),
-                accent_text: accent_ink(accent, true, over_image),
-                over_image,
-                on_accent: on_color(accent),
-                rest: rgb(0x6fd3a0).into(),
+                lit,
+                resting,
+                rest,
                 danger: rgb(0xf0625d).into(),
                 primary_button: rgb(0xfafbfc).into(),
                 primary_button_foot: rgb(0xd3dce6).into(),
@@ -186,11 +220,6 @@ impl Theme {
                 glass_rim: with_alpha(rgb(0xffffff).into(), 0.07),
                 glass_highlight: with_alpha(rgb(0xffffff).into(), 0.55),
                 glass_tint: Some(with_alpha(rgb(0x0b0e11).into(), 0.3)),
-                selected_bg: if native_glass || drawn_glass {
-                    with_alpha(rgb(0xffffff).into(), 0.13)
-                } else {
-                    t(0x2a2f35)
-                },
             }
         } else {
             Theme {
@@ -201,14 +230,12 @@ impl Theme {
                 native_backdrop,
                 drawn_glass,
                 window_bg: t(0xffffff),
-                surface: t(0xf6f7f9),
                 card: if translucent {
                     with_alpha(rgb(0xffffff).into(), 0.5)
                 } else {
                     t(0xf6f7f9)
                 },
                 surface_hover: panel(0xeef0f3, 0.05),
-                surface_active: panel(0xe7eaee, 0.09),
                 control: if translucent {
                     with_alpha(rgb(0xffffff).into(), 0.6)
                 } else {
@@ -222,10 +249,9 @@ impl Theme {
                 text_faint: quiet(0x99a0a8, 0.55),
                 accent,
                 accent_soft: with_alpha(accent, 0.14),
-                accent_text: accent_ink(accent, false, over_image),
-                over_image,
-                on_accent: on_color(accent),
-                rest: rgb(0x2fa86c).into(),
+                lit,
+                resting,
+                rest,
                 danger: rgb(0xd9443f).into(),
                 primary_button: rgb(0x272c33).into(),
                 primary_button_foot: rgb(0x0f1215).into(),
@@ -237,11 +263,6 @@ impl Theme {
                 glass_rim: with_alpha(rgb(0xffffff).into(), 0.4),
                 glass_highlight: with_alpha(rgb(0xffffff).into(), 1.0),
                 glass_tint: None,
-                selected_bg: if native_glass || drawn_glass {
-                    with_alpha(rgb(0xffffff).into(), 0.7)
-                } else {
-                    t(0xe7eaee)
-                },
             }
         }
     }
@@ -252,8 +273,7 @@ impl Theme {
         Self {
             accent,
             accent_soft: with_alpha(accent, self.accent_soft.a),
-            accent_text: accent_ink(accent, self.is_dark, self.over_image),
-            on_accent: on_color(accent),
+            lit: Lit::new(accent, self.is_dark),
             ..self.clone()
         }
     }
@@ -353,52 +373,6 @@ pub fn mix_hsla(a: Hsla, b: Hsla, amount: f32) -> Hsla {
     out
 }
 
-/// The accent for text and small symbols. Water and images are often of the same
-/// hue, so over them it keeps its distance in lightness.
-fn accent_ink(accent: Hsla, is_dark: bool, over_image: bool) -> Hsla {
-    let ink = if is_dark {
-        lighten(accent, 0.08)
-    } else {
-        darken_for_light(accent)
-    };
-    if !over_image {
-        return ink;
-    }
-    let ink = Oklch::from(ink);
-    let l = if is_dark {
-        ink.l.max(0.84)
-    } else {
-        ink.l.min(0.42)
-    };
-    Oklch { l, ..ink }.hsla()
-}
-
-fn lighten(mut c: Hsla, by: f32) -> Hsla {
-    c.l = (c.l + by).min(0.95);
-    c
-}
-
-/// Bright accents (yellow, cyan) are unreadable as text on white.
-fn darken_for_light(mut c: Hsla) -> Hsla {
-    c.l = c.l.min(0.45);
-    c.s = (c.s * 1.05).min(1.0);
-    c
-}
-
-fn on_color(c: Hsla) -> Hsla {
-    let rgb = c.to_rgb();
-    let luminance = 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b;
-    if luminance > 0.6 {
-        rgb_hsla(0x101317)
-    } else {
-        rgb_hsla(0xffffff)
-    }
-}
-
-fn rgb_hsla(hex: u32) -> Hsla {
-    rgb(hex).into()
-}
-
 /// Wallpaper colors are often muddy; push them into a usable accent range.
 fn accent_from_wallpaper(tint: Rgba, is_dark: bool) -> Rgba {
     let mut c: Hsla = tint.into();
@@ -434,15 +408,23 @@ mod tests {
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
 
+    /// `over` on top of `under`, which is opaque.
+    fn laid(over: Hsla, under: Hsla) -> Hsla {
+        mix(under.to_rgb(), with_alpha(over, 1.).to_rgb(), over.a).into()
+    }
+
     #[test]
-    fn accent_ink_reads_over_water_of_its_own_color() {
+    fn what_is_lit_reads_on_its_tile() {
         for accent in Accent::ALL {
-            let color = rgb(accent.rgb());
-            for (is_dark, page) in [(true, 0x14181d), (false, 0xffffff)] {
-                let water = mix(rgb(page), color, 0.5).into();
-                let ink = accent_ink(color.into(), is_dark, true);
-                let ratio = contrast(ink, water);
-                assert!(ratio >= 3.0, "{accent:?}, dark {is_dark}: {ratio:.1}");
+            for (is_dark, page, ink) in [(true, 0x14181d, 0xe9ecef), (false, 0xf6f7f9, 0x15181c)] {
+                let lit = Lit::new(rgb(accent.rgb()).into(), is_dark);
+                let page: Hsla = rgb(page).into();
+                for tile in [laid(lit.core, page), laid(lit.edge, page)] {
+                    let mark = contrast(lit.mark, tile);
+                    assert!(mark >= 3.0, "{accent:?}, dark {is_dark}: mark {mark:.1}");
+                    let text = contrast(rgb(ink).into(), tile);
+                    assert!(text >= 4.5, "{accent:?}, dark {is_dark}: text {text:.1}");
+                }
             }
         }
     }

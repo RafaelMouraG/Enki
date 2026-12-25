@@ -1,6 +1,8 @@
 //! Icons are compiled into the binary so the app is a single file.
-//! Most are adapted from Lucide (ISC license; portions derived from Feather,
-//! MIT license), redrawn at a thinner stroke. See THIRD_PARTY_NOTICES.md.
+//! They're solid, drawn for Enki; the ones that light up have what lights apart
+//! from the rest, in `*-spark`. The plain signs (check, cross, plus, minus,
+//! arrows) are adapted from Lucide (ISC license; portions derived from Feather,
+//! MIT license), at a heavier stroke. See THIRD_PARTY_NOTICES.md.
 
 use std::borrow::Cow;
 
@@ -36,39 +38,83 @@ macro_rules! icons {
 }
 
 icons! {
+    Alert => "alert",
+    Bell => "bell",
+    BellSpark => "bell-spark",
     Chart => "chart",
+    ChartSpark => "chart-spark",
     Check => "check",
     ChevronDown => "chevron-down",
     ChevronUp => "chevron-up",
     Clock => "clock",
-    Drop => "drop",
+    ClockSpark => "clock-spark",
+    Contrast => "contrast",
+    ContrastSpark => "contrast-spark",
     DropFill => "drop-fill",
     Expand => "expand",
     Flame => "flame",
+    FlameSpark => "flame-spark",
     Image => "image",
+    Keyboard => "keyboard",
+    KeyboardSpark => "keyboard-spark",
     ListChecks => "list-checks",
+    ListChecksSpark => "list-checks-spark",
     Mini => "mini",
     Minus => "minus",
     Monitor => "monitor",
+    MonitorSpark => "monitor-spark",
     Moon => "moon",
+    MoonSpark => "moon-spark",
     Music => "music",
+    MusicSpark => "music-spark",
     Pause => "pause",
     Pencil => "pencil",
     Play => "play",
     Plus => "plus",
     RotateCcw => "rotate-ccw",
     Settings => "settings",
+    SettingsSpark => "settings-spark",
     Skip => "skip",
     SkipBack => "skip-back",
     SkipForward => "skip-forward",
     Sun => "sun",
+    SunSpark => "sun-spark",
+    Switches => "switches",
+    SwitchesSpark => "switches-spark",
     Target => "target",
+    TargetSpark => "target-spark",
     Trash => "trash",
     Trophy => "trophy",
+    TrophySpark => "trophy-spark",
     WinClose => "win-close",
     WinMax => "win-max",
     WinMin => "win-min",
     X => "x",
+}
+
+impl Icon {
+    /// The part that lights up, to go on top of the whole symbol.
+    pub fn spark(self) -> Option<Icon> {
+        Some(match self {
+            Icon::Bell => Icon::BellSpark,
+            Icon::Chart => Icon::ChartSpark,
+            Icon::Check | Icon::DropFill => self,
+            Icon::Clock => Icon::ClockSpark,
+            Icon::Contrast => Icon::ContrastSpark,
+            Icon::Flame => Icon::FlameSpark,
+            Icon::Keyboard => Icon::KeyboardSpark,
+            Icon::ListChecks => Icon::ListChecksSpark,
+            Icon::Monitor => Icon::MonitorSpark,
+            Icon::Moon => Icon::MoonSpark,
+            Icon::Music => Icon::MusicSpark,
+            Icon::Settings => Icon::SettingsSpark,
+            Icon::Sun => Icon::SunSpark,
+            Icon::Switches => Icon::SwitchesSpark,
+            Icon::Target => Icon::TargetSpark,
+            Icon::Trophy => Icon::TrophySpark,
+            _ => return None,
+        })
+    }
 }
 
 pub struct Assets;

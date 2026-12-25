@@ -12,18 +12,20 @@ use crate::{
     theme::{radius, with_alpha, Theme},
     ui::{
         components::{
-            button, card, icon, icon_sized, page_title, section_label, ButtonKind, ClickHandler,
-            StyledExt as _, SurfaceExt as _,
+            button, card, icon, icon_sized, page_title, section_label, symbol, ButtonKind,
+            ClickHandler, StyledExt as _, SurfaceExt as _,
         },
         controls::stepper,
         drops::drops,
-        on_model,
+        glass, on_model,
         root::RootView,
         scrolling, Room,
     },
 };
 
 pub const WIDTH: f32 = 656.;
+/// Between a card and a tile that fills one of its rows.
+const INSET: f32 = 4.;
 
 pub fn render(
     view: &mut RootView,
@@ -67,7 +69,7 @@ pub fn render(
     };
     let steps = (step(new_estimate > 1, -1, cx), step(new_estimate < 99, 1, cx));
     let several = new_estimate > 1;
-    let ink = if several { theme.accent_text } else { theme.text_faint };
+    let ink = if several { theme.lit.mark } else { theme.text_faint };
     let count = div()
         .flex()
         .items_center()
@@ -86,11 +88,11 @@ pub fn render(
         .h(px(50.))
         .pl(px(16.))
         .pr(px(if compact { 8. } else { 16. }))
-        .rounded(radius::LG)
-        .surface("tasks-add", radius::LG, &theme)
+        .rounded(radius::CARD)
+        .surface("tasks-add", radius::CARD, &theme)
         .border_1()
         .border_color(match (input_focused, theme.liquid()) {
-            (true, _) => theme.accent,
+            (true, _) => theme.lit.mark,
             (false, true) => gpui::transparent_black(),
             (false, false) => theme.border_strong,
         })
@@ -119,27 +121,37 @@ pub fn render(
         let is_editing = !task.done && editing_task.as_deref() == Some(task.id.as_str());
         let group = SharedString::from(format!("task-{}", task.id));
         let hover_bg = theme.surface_hover;
+        // The one in focus is the tile that's lit.
+        let light = || {
+            let place = div().absolute().inset(px(INSET));
+            place.child(glass::lit(radius::CARD - px(INSET), 1., &theme))
+        };
 
         let check = {
             let id = id.clone();
             let done = task.done;
+            let corners = px(6.5);
             div()
                 .id(SharedString::from(format!("check-{}", task.id)))
+                .relative()
                 .flex()
                 .flex_none()
                 .items_center()
                 .justify_center()
                 .size(px(20.))
-                .rounded_full()
+                .rounded(corners)
                 .cursor_pointer()
                 .map(|d| {
                     if done {
-                        d.bg(theme.accent)
-                            .child(icon_sized(Icon::Check, px(12.), theme.on_accent))
+                        d.child(glass::lit(corners, 1., &theme)).child(icon_sized(
+                            Icon::Check,
+                            px(13.),
+                            theme.lit.mark,
+                        ))
                     } else {
                         d.border_1()
                             .border_color(theme.border_strong)
-                            .hover(|s| s.border_color(theme.accent))
+                            .hover(|s| s.border_color(theme.lit.mark))
                     }
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -159,10 +171,10 @@ pub fn render(
                 .items_center()
                 .h(px(32.))
                 .px(px(8.))
-                .rounded(radius::SM)
+                .rounded(radius::of(32.))
                 .bg(theme.control)
                 .border_1()
-                .border_color(theme.accent)
+                .border_color(theme.lit.mark)
                 .text_size(px(14.))
                 .text_color(theme.text)
                 .child(edit_task_input.clone())
@@ -196,16 +208,14 @@ pub fn render(
             return div()
                 .id(SharedString::from(format!("row-{}", task.id)))
                 .group(group)
+                .relative()
                 .flex()
                 .items_center()
                 .gap(px(12.))
                 .min_h(px(52.))
-                .px(px(14.))
+                .px(px(16.))
                 .when(!first, |d| d.border_t_1().border_color(theme.border))
-                .when(selected, |d| d.bg(theme.accent_soft.opacity(0.45)))
-                // The card doesn't clip its corners.
-                .when(first, |d| d.rounded_t(radius::LG))
-                .when(last, |d| d.rounded_b(radius::LG))
+                .when(selected, |d| d.child(light()))
                 .child(check)
                 .child(title_slot)
                 .child(
@@ -231,7 +241,7 @@ pub fn render(
                     .items_center()
                     .justify_center()
                     .size(px(22.))
-                    .rounded_full()
+                    .rounded(radius::of(22.))
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover_bg))
                     .child(icon_sized(glyph, px(12.), theme.text_muted))
@@ -263,11 +273,7 @@ pub fn render(
         // One drop per estimated pomodoro, or a single one filling up when
         // there are too many to count at a glance.
         let reached = task.pomodoros >= task.estimate;
-        let color = if reached {
-            theme.rest
-        } else {
-            theme.accent_text
-        };
+        let color = if reached { theme.rest } else { theme.lit.mark };
         let estimate = div()
             .flex()
             .flex_none()
@@ -313,25 +319,24 @@ pub fn render(
                 .when(compact, |d| d.w(px(26.)))
                 .gap(px(6.))
                 .h(px(26.))
-                .rounded_full()
+                .relative()
+                .rounded(radius::of(26.))
                 .cursor_pointer()
                 .text_size(px(12.5))
                 .font_weight(FontWeight::MEDIUM)
                 .map(|d| {
                     if selected {
-                        d.bg(theme.accent_soft).text_color(theme.text)
+                        d.text_color(theme.text)
+                            .child(glass::lit(radius::of(26.), 1., &theme))
                     } else {
                         d.text_color(theme.text_muted)
                             .hover(move |s| s.bg(hover_bg))
                     }
                 })
-                .child(icon(Icon::Target).size(px(13.)).text_color(if selected {
-                    theme.accent_text
-                } else {
-                    theme.text_muted
-                }))
+                .child(symbol(Icon::Target, 14., selected, false, &theme))
                 .when(!compact, |d| {
-                    d.child(if selected { "Em foco" } else { "Focar" })
+                    let label = if selected { "Em foco" } else { "Focar" };
+                    d.child(div().relative().child(label))
                 })
                 .on_click(on_model(&model, move |m, cx| {
                     m.set_current_task(Some(id.clone()), cx);
@@ -345,15 +350,14 @@ pub fn render(
                 .flex_none()
                 .items_center()
                 .justify_center()
-                .gap(px(5.))
+                .relative()
+                .gap(px(6.))
                 .h(px(24.))
-                .map(|d| if compact { d.w(px(24.)) } else { d.px(px(9.)) })
-                .rounded_full()
-                .bg(theme.accent_soft)
+                .map(|d| if compact { d.w(px(24.)) } else { d.px(px(6.)) })
                 .text_size(px(12.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text)
-                .child(icon_sized(Icon::Target, px(13.), theme.accent_text))
+                .child(symbol(Icon::Target, 15., true, false, &theme))
                 .when(!compact, |d| d.child("Em foco"))
         });
 
@@ -377,7 +381,7 @@ pub fn render(
                     .items_center()
                     .justify_center()
                     .size(px(22.))
-                    .rounded_full()
+                    .rounded(radius::of(22.))
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover_bg))
                     .child(icon_sized(Icon::ChevronUp, px(13.), theme.text_muted))
@@ -394,7 +398,7 @@ pub fn render(
                     .items_center()
                     .justify_center()
                     .size(px(22.))
-                    .rounded_full()
+                    .rounded(radius::of(22.))
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover_bg))
                     .child(icon_sized(Icon::ChevronDown, px(13.), theme.text_muted))
@@ -420,7 +424,7 @@ pub fn render(
                 .items_center()
                 .justify_center()
                 .size(px(24.))
-                .rounded_full()
+                .rounded(radius::of(24.))
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg))
                 .child(icon_sized(Icon::Pencil, px(13.), theme.text_muted))
@@ -439,7 +443,7 @@ pub fn render(
                 .items_center()
                 .justify_center()
                 .size(px(26.))
-                .rounded_full()
+                .rounded(radius::of(26.))
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg))
                 .child(
@@ -459,17 +463,14 @@ pub fn render(
         div()
             .id(SharedString::from(format!("row-{}", task.id)))
             .group(group.clone())
+            .relative()
             .flex()
             .items_center()
             .gap(px(10.))
             .min_h(px(52.))
-            .px(px(14.))
+            .px(px(16.))
             .when(!first, |d| d.border_t_1().border_color(theme.border))
-            .when(selected, |d| d.bg(theme.accent_soft.opacity(0.45)))
-                // The card doesn't clip its corners.
-                .when(first, |d| d.rounded_t(radius::LG))
-                .when(last, |d| d.rounded_b(radius::LG))
-            .relative()
+            .when(selected, |d| d.child(light()))
             .child(check)
             .child(title_slot)
             .children(badge)
@@ -482,12 +483,7 @@ pub fn render(
                     .right(px(8.))
                     .top(px(9.))
                     .h(px(34.))
-                    .px(px(5.))
-                    .rounded_full()
-                    .bg(theme.popover)
-                    .border_1()
-                    .border_color(theme.border)
-                    .shadow(theme.popover_shadow())
+                    .px(px(4.))
                     .flex()
                     .items_center()
                     .gap(px(2.))
@@ -495,6 +491,7 @@ pub fn render(
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .invisible()
                     .group_hover(group.clone(), |s| s.visible())
+                    .child(glass::tile(radius::TILE, &theme))
                     .child(delete)
                     .children(edit_button)
                     .children(reorder)

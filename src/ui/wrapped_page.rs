@@ -3,20 +3,20 @@
 use std::path::PathBuf;
 
 use gpui::{
-    div, img, linear_color_stop, linear_gradient, prelude::*, px, AnyElement, App, Context, Div,
-    FontWeight, Hsla, ImageSource, ObjectFit, Window,
+    div, linear_color_stop, linear_gradient, prelude::*, px, AnyElement, App, Context, Div,
+    FontWeight, Window,
 };
 
 use crate::{
-    assets::Icon,
     store::{MusicWrapped, TopArtist, TopTrack, WrappedPeriod},
     theme::{display_font, radius, tabular_font, with_alpha, Theme},
     ui::{
+        art,
         components::{
-            button, card, count_up, icon_sized, page_title, section_label, segmented, ButtonKind,
-            SegmentOption, StyledExt as _, SurfaceExt as _,
+            button, card, count_up, page_title, section_label, segmented, ButtonKind, SegmentOption,
+            StyledExt as _, SurfaceExt as _,
         },
-        format_minutes, on_model,
+        format_minutes, glass, on_model,
         root::RootView,
         scrolling, vinyl, Room,
     },
@@ -326,9 +326,9 @@ fn hero_card(inner_w: f32, theme: &Theme) -> Div {
         .flex_col()
         .gap(px(if compact { 16. } else { 22. }))
         .p(px(if compact { 16. } else { 24. }))
-        .rounded(radius::LG)
-        .surface("wrapped-hero", radius::LG, theme)
-        .child(div().absolute().inset_0().rounded(radius::LG).bg(linear_gradient(
+        .rounded(radius::CARD)
+        .surface("wrapped-hero", radius::CARD, theme)
+        .child(div().absolute().inset_0().rounded(radius::CARD).bg(linear_gradient(
             125.,
             linear_color_stop(with_alpha(theme.accent, 0.26), 0.),
             linear_color_stop(with_alpha(theme.accent, 0.), 0.85),
@@ -378,7 +378,7 @@ impl Poster {
                         div()
                             .text_size(px(12.5))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.accent_text)
+                            .text_color(theme.lit.mark)
                             .ellipsis_child(self.badge),
                     )
                     .child(if wraps {
@@ -399,77 +399,16 @@ impl Poster {
 }
 
 fn top_tracks_card(tracks: &[TopTrack], theme: &Theme) -> AnyElement {
-    let max_secs = tracks.first().map(|t| t.seconds).unwrap_or(1).max(1);
-    card("wrapped-top-tracks", theme)
+    let most = tracks.first().map_or(1, |track| track.seconds);
+    ranking("wrapped-top-tracks", theme)
         .children(tracks.iter().enumerate().map(|(ix, track)| {
-            let ratio = (track.seconds as f32 / max_secs as f32).clamp(0.08, 1.0);
-            let plays_label = format!("{}×", track.plays);
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .px(px(14.))
-                .py(px(10.))
-                .when(ix > 0, |d| d.border_t_1().border_color(theme.border))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .child(rank_badge(ix + 1, theme.accent_text, theme))
-                        .child(album_thumb(
-                            track.art_path.as_deref(),
-                            36.,
-                            radius::SM,
-                            theme,
-                        ))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .flex_1()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .text_size(px(13.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme.text)
-                                        .ellipsis_child(track.title.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .text_color(theme.text_muted)
-                                        .ellipsis_child(if track.artist.is_empty() {
-                                            "Artista desconhecido".to_string()
-                                        } else {
-                                            track.artist.clone()
-                                        }),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .items_end()
-                                .flex_none()
-                                .child(
-                                    div()
-                                        .text_size(px(12.5))
-                                        .font(tabular_font())
-                                        .text_color(theme.text)
-                                        .child(format_listen_time(track.seconds)),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .font(tabular_font())
-                                        .text_color(theme.text_faint)
-                                        .child(plays_label),
-                                ),
-                        ),
-                )
-                .child(progress_bar(ratio, theme.accent_text, theme))
+            let artist = match track.artist.as_str() {
+                "" => "Artista desconhecido",
+                artist => artist,
+            };
+            let art = thumb(track.art_path.as_deref(), &track.title, theme);
+            let time = (track.seconds, most, track.plays);
+            ranked(ix + 1, art, (&track.title, artist), time, theme)
         }))
         .into_any_element()
 }
@@ -486,127 +425,99 @@ fn top_artists_card(artists: &[TopArtist], theme: &Theme) -> AnyElement {
             )
             .into_any_element();
     }
-    let max_secs = artists.first().map(|a| a.seconds).unwrap_or(1).max(1);
-    card("wrapped-top-artists", theme)
+    let most = artists.first().map_or(1, |artist| artist.seconds);
+    ranking("wrapped-top-artists", theme)
         .children(artists.iter().enumerate().map(|(ix, artist)| {
-            let ratio = (artist.seconds as f32 / max_secs as f32).clamp(0.08, 1.0);
-            let tracks_label = if artist.distinct_tracks == 1 {
-                "1 música".to_string()
-            } else {
-                format!("{} músicas", artist.distinct_tracks)
+            let songs = match artist.distinct_tracks {
+                1 => "1 música".to_string(),
+                count => format!("{count} músicas"),
             };
-            let plays_label = format!("{}×", artist.plays);
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .px(px(14.))
-                .py(px(10.))
-                .when(ix > 0, |d| d.border_t_1().border_color(theme.border))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .child(rank_badge(ix + 1, theme.accent_text, theme))
-                        .child(artist_avatar(
-                            &artist.artist,
-                            artist.art_path.as_deref(),
-                            theme,
-                        ))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .flex_1()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .text_size(px(13.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme.text)
-                                        .ellipsis_child(artist.artist.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .text_color(theme.text_muted)
-                                        .child(tracks_label),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .items_end()
-                                .flex_none()
-                                .child(
-                                    div()
-                                        .text_size(px(12.5))
-                                        .font(tabular_font())
-                                        .text_color(theme.text)
-                                        .child(format_listen_time(artist.seconds)),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .font(tabular_font())
-                                        .text_color(theme.text_faint)
-                                        .child(plays_label),
-                                ),
-                        ),
-                )
-                .child(progress_bar(ratio, theme.accent_text, theme))
+            let art = thumb(artist.art_path.as_deref(), &artist.artist, theme);
+            let time = (artist.seconds, most, artist.plays);
+            ranked(ix + 1, art, (&artist.artist, &songs), time, theme)
         }))
         .into_any_element()
 }
 
-fn rank_badge(rank: usize, color: Hsla, theme: &Theme) -> AnyElement {
+/// Between a card and the rows in it.
+const INSET: f32 = 4.;
+
+fn ranking(key: &'static str, theme: &Theme) -> Div {
+    card(key, theme).p(px(INSET)).gap(px(3.))
+}
+
+/// A row that's lit as far as its share of the time that the first one has.
+fn ranked(
+    rank: usize,
+    art: AnyElement,
+    (title, about): (&str, &str),
+    (seconds, most, plays): (u64, u64, u32),
+    theme: &Theme,
+) -> Div {
+    let share = (seconds as f32 / most.max(1) as f32).clamp(0.04, 1.);
+    let line = |size: f32| div().text_size(px(size));
     div()
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(10.))
+        .h(px(54.))
+        .pl(px(8.))
+        .pr(px(12.))
+        .child(glass::level(radius::CARD - px(INSET), share, theme))
+        .child(rank_badge(rank, theme))
+        .child(art)
+        .child(
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    line(13.5)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.text)
+                        .ellipsis_child(title.to_string()),
+                )
+                .child(
+                    line(12.)
+                        .text_color(theme.text_muted)
+                        .ellipsis_child(about.to_string()),
+                ),
+        )
+        .child(
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .items_end()
+                .flex_none()
+                .font(tabular_font())
+                .child(line(12.5).text_color(theme.text).child(format_listen_time(seconds)))
+                .child(line(11.5).text_color(theme.text_muted).child(format!("{plays}×"))),
+        )
+}
+
+fn rank_badge(rank: usize, theme: &Theme) -> Div {
+    div()
+        .relative()
         .flex()
         .flex_none()
         .justify_center()
         .w(px(20.))
         .text_size(px(if rank == 1 { 19. } else { 15. }))
         .font(display_font())
-        .text_color(if rank == 1 { color } else { theme.text_faint })
+        .text_color(if rank == 1 { theme.text } else { theme.text_muted })
         .child(rank.to_string())
-        .into_any_element()
 }
 
-fn album_thumb(art_path: Option<&str>, size: f32, r: gpui::Pixels, theme: &Theme) -> AnyElement {
+/// The cover, or the first letter of `name`.
+fn thumb(art_path: Option<&str>, name: &str, theme: &Theme) -> AnyElement {
+    let corners = px(9.);
     if let Some(path) = art_path.map(PathBuf::from).filter(|p| p.exists()) {
-        return img(ImageSource::from(path))
-            .size(px(size))
-            .flex_none()
-            .rounded(r)
-            .object_fit(ObjectFit::Cover)
-            .into_any_element();
-    }
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(size))
-        .rounded(r)
-        .bg(theme.surface_active)
-        .child(icon_sized(
-            Icon::Music,
-            px((size * 0.42).clamp(14., 28.)),
-            theme.text_muted,
-        ))
-        .into_any_element()
-}
-
-fn artist_avatar(name: &str, art_path: Option<&str>, theme: &Theme) -> AnyElement {
-    if let Some(path) = art_path.map(PathBuf::from).filter(|p| p.exists()) {
-        return img(ImageSource::from(path))
-            .size(px(36.))
-            .flex_none()
-            .rounded_full()
-            .object_fit(ObjectFit::Cover)
-            .into_any_element();
+        return art::cover(path, 38., corners).into_any_element();
     }
     let initial = name
         .chars()
@@ -614,33 +525,20 @@ fn artist_avatar(name: &str, art_path: Option<&str>, theme: &Theme) -> AnyElemen
         .map(|c| c.to_uppercase().to_string())
         .unwrap_or_else(|| "♪".to_string());
     div()
+        .relative()
         .flex()
         .flex_none()
         .items_center()
         .justify_center()
-        .size(px(36.))
-        .rounded_full()
-        .bg(with_alpha(theme.accent, 0.16))
-        .text_size(px(14.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme.accent_text)
-        .child(initial)
-        .into_any_element()
-}
-
-fn progress_bar(ratio: f32, color: Hsla, theme: &Theme) -> AnyElement {
-    div()
-        .w_full()
-        .h(px(3.))
-        .rounded_full()
-        .bg(theme.ring_track)
-        .overflow_hidden()
+        .size(px(38.))
+        .child(glass::knob(corners, false, None, theme))
         .child(
             div()
-                .h_full()
-                .w(gpui::relative(ratio))
-                .rounded_full()
-                .bg(with_alpha(color, 0.85)),
+                .relative()
+                .text_size(px(15.))
+                .font(display_font())
+                .text_color(theme.text_muted)
+                .child(initial),
         )
         .into_any_element()
 }

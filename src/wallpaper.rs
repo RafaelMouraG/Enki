@@ -719,10 +719,15 @@ pub fn mean_luminance(img: &DynamicImage) -> f32 {
     sum / small.pixels().len() as f32
 }
 
-/// The most prominent hue of the image. Pixels are bucketed by hue and
-/// weighted towards saturated, mid-brightness ones; the heaviest bucket wins.
-/// Averaging across hues instead would turn red + green + blue into mud.
 pub fn dominant_color(img: &DynamicImage) -> Rgba {
+    main_colors(img)[0]
+}
+
+/// The most prominent hue of the image, and the next one that's nothing like it (or
+/// the same again). Pixels are bucketed by hue and weighted towards saturated,
+/// mid-brightness ones; the heaviest bucket wins. Averaging across hues instead would
+/// turn red + green + blue into mud.
+pub fn main_colors(img: &DynamicImage) -> [Rgba; 2] {
     const BINS: usize = 18;
     let small = img.resize_exact(64, 64, FilterType::Triangle).to_rgb8();
     let mut bins = [(0f32, 0f32, 0f32, 0f32); BINS];
@@ -749,30 +754,30 @@ pub fn dominant_color(img: &DynamicImage) -> Rgba {
         );
     }
     // Let neighbouring bins vote together so a hue split across a bin edge still wins.
-    let best = (0..BINS)
-        .max_by(|&a, &b| {
-            let score = |i: usize| {
-                bins[(i + BINS - 1) % BINS].3 * 0.5 + bins[i].3 + bins[(i + 1) % BINS].3 * 0.5
-            };
-            score(a).total_cmp(&score(b))
-        })
-        .unwrap_or(0);
-    let (r, g, b, w) = bins[best];
-    if w <= 0.0 {
-        let n = gray_weight.max(1.0);
-        return Rgba {
-            r: gray.0 / n,
-            g: gray.1 / n,
-            b: gray.2 / n,
-            a: 1.0,
-        };
-    }
-    Rgba {
-        r: r / w,
-        g: g / w,
-        b: b / w,
+    let score = |i: usize| {
+        bins[(i + BINS - 1) % BINS].3 * 0.5 + bins[i].3 + bins[(i + 1) % BINS].3 * 0.5
+    };
+    let heaviest = |among: &dyn Fn(usize) -> bool| {
+        (0..BINS)
+            .filter(|&bin| among(bin) && bins[bin].3 > 0.0)
+            .max_by(|&a, &b| score(a).total_cmp(&score(b)))
+    };
+    let mean = |(r, g, b): (f32, f32, f32), weight: f32| Rgba {
+        r: r / weight,
+        g: g / weight,
+        b: b / weight,
         a: 1.0,
-    }
+    };
+    let of = |bin: usize| {
+        let (r, g, b, weight) = bins[bin];
+        mean((r, g, b), weight)
+    };
+    let Some(best) = heaviest(&|_| true) else {
+        return [mean(gray, gray_weight.max(1.0)); 2];
+    };
+    let apart = |bin: usize| bin.abs_diff(best).min(BINS - bin.abs_diff(best));
+    let other = heaviest(&|bin| apart(bin) >= 3).filter(|&bin| score(bin) > score(best) * 0.2);
+    [best, other.unwrap_or(best)].map(of)
 }
 
 fn hue_of(r: f32, g: f32, b: f32, max: f32, min: f32) -> f32 {
@@ -826,6 +831,24 @@ mod tests {
         let img = RgbImage::from_pixel(10, 10, Rgb([120, 120, 120]));
         let c = dominant_color(&DynamicImage::ImageRgb8(img));
         assert!((c.r - c.b).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_picture_has_another_color_only_when_it_shows() {
+        let halves = |right: u32| {
+            let img = RgbImage::from_fn(64, 64, |x, _| {
+                if x < 64 - right { Rgb([200, 40, 40]) } else { Rgb([40, 90, 200]) }
+            });
+            main_colors(&DynamicImage::ImageRgb8(img))
+        };
+        let [main, other] = halves(24);
+        assert!(main.r > 0.7 && main.b < 0.3, "{main:?}");
+        assert!(other.b > 0.7 && other.r < 0.3, "{other:?}");
+        let [main, other] = halves(4);
+        assert_eq!((main.r, main.b), (other.r, other.b), "a few pixels don't count");
+        // No hue at all.
+        let gray = main_colors(&DynamicImage::ImageRgb8(RgbImage::from_pixel(8, 8, Rgb([90; 3]))));
+        assert!(gray.iter().all(|c| c.r == c.b && (c.r - 90.0 / 255.0).abs() < 0.01));
     }
 
     #[test]

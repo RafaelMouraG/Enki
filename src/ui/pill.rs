@@ -1,18 +1,18 @@
-//! The highlight behind the selected item of a group. When the selection
-//! changes it flows over: the edge in front leads and the one behind catches
-//! up, so it stretches on the way like a drop running along the glass.
+//! The highlight behind the selected item of a group: a tile lit from inside. When
+//! the selection changes it flows over: the edge in front leads and the one behind
+//! catches up, so it stretches on the way like a drop running along the glass.
 
 use std::{cell::RefCell, rc::Rc, time::Instant};
 
 use gpui::{
-    canvas, linear_color_stop, linear_gradient, point, prelude::*, px, AnyElement, App, Bounds,
-    Corners, ElementId, Pixels, SharedString, Window,
+    canvas, point, prelude::*, px, AnyElement, App, Bounds, ElementId, Pixels, SharedString,
+    Window,
 };
 
 use crate::{
     motion::Spring,
     theme::{with_alpha, Theme},
-    ui::{components::glass_shadow, glass},
+    ui::glass,
 };
 
 const LEADING: f32 = 5.2;
@@ -82,6 +82,15 @@ impl Flow {
     }
 }
 
+/// What an item is highlighted for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Highlight {
+    /// It's the current one.
+    Lit,
+    /// The pointer is on it.
+    Pointed,
+}
+
 /// Keep one per group; see [`Pill::highlight`] and [`Pill::mark`].
 #[derive(Clone)]
 pub struct Pill(Rc<RefCell<Flow>>);
@@ -107,7 +116,7 @@ impl Pill {
 
     /// Goes first inside the group, which has to be `relative`, so it's painted
     /// under the items.
-    pub fn highlight(&self, radius: Pixels, theme: &Theme) -> AnyElement {
+    pub fn highlight(&self, radius: Pixels, kind: Highlight, theme: &Theme) -> AnyElement {
         let flow = self.0.clone();
         let theme = theme.clone();
         canvas(
@@ -134,32 +143,20 @@ impl Pill {
                     group.origin + point(left, top),
                     group.origin + point(right.max(left), bottom.max(top)),
                 );
-                paint(shape, radius, &theme, window);
+                match kind {
+                    Highlight::Lit => glass::paint_lit(shape, radius, 1., &theme, window),
+                    Highlight::Pointed => {
+                        let light = if theme.is_dark { 0.09 } else { 0.5 };
+                        let fill = with_alpha(gpui::white(), light);
+                        glass::paint_fill(shape, radius, fill, window);
+                    }
+                }
             },
         )
         .absolute()
         .inset_0()
         .into_any_element()
     }
-}
-
-/// A lit capsule on glass.
-fn paint(shape: Bounds<Pixels>, radius: Pixels, theme: &Theme, window: &mut Window) {
-    let radius = radius.min(shape.size.height / 2.);
-    if theme.is_dark {
-        let corners = Corners::all(radius);
-        window.paint_shadows(shape, corners, &glass_shadow(true, 0.2, 0.));
-        glass::paint_fill(shape, radius, theme.selected_bg, window);
-        let shine = linear_gradient(
-            180.,
-            linear_color_stop(with_alpha(gpui::white(), 0.08), 0.),
-            linear_color_stop(with_alpha(gpui::white(), 0.), 0.6),
-        );
-        glass::paint_fill(shape, radius, shine, window);
-    } else {
-        glass::paint_fill(shape, radius, with_alpha(gpui::white(), 0.82), window);
-    }
-    glass::paint_rim(shape, radius, 0.9, theme, window);
 }
 
 #[cfg(test)]

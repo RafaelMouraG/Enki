@@ -7,6 +7,7 @@
 //! - `wait <ms>`, `quit`
 //! - `page timer|tasks|stats|wrapped|settings[:section]`
 //! - `move x y`, `down`, `up`, `click x y`, `drag x0 y0 x1 y1 <ms>`, `leave` (macOS)
+//! - `scroll <pixels>` (down, where the pointer is; macOS)
 //! - `key <keystroke>` (`key cmd-b`), `type <text>`
 //! - `size w h`, `mini` (toggles the mini window), `windows` (counts them)
 //! - `at mini`, `at main` (which window what comes next is for; the main one at first)
@@ -199,20 +200,20 @@ pub fn render_scene() -> bool {
                 }
                 now += Duration::from_micros(16_667);
                 sim.step(1. / 60., now);
-                if let Some(pixels) = target.render(&mut renderer, &sim) {
+                if let Some(pixels) = target.render(&mut renderer, &sim, false) {
                     out.write_all(&pixels).ok();
                 }
             }
             return;
         }
         // Warm up, then time a few frames for the cost of one.
-        target.render(&mut renderer, &sim);
+        target.render(&mut renderer, &sim, false);
         let started = Instant::now();
         for _ in 0..5 {
-            target.render(&mut renderer, &sim);
+            target.render(&mut renderer, &sim, false);
         }
         let cost = started.elapsed().as_secs_f32() * 200.;
-        if let Some(mut pixels) = target.render(&mut renderer, &sim) {
+        if let Some(mut pixels) = target.render(&mut renderer, &sim, false) {
             for px in pixels.as_chunks_mut::<4>().0 {
                 px.swap(0, 2);
             }
@@ -321,11 +322,15 @@ fn with_window(cx: &mut AsyncApp, f: impl FnOnce(&mut Window, &mut App)) {
 /// Goes through the platform's own event handlers. The window isn't borrowed
 /// while the event runs, as with real input.
 fn send(cx: &mut AsyncApp, kind: Pointer, at: Point<Pixels>) {
-    let mut target = None;
-    with_window(cx, |window, _| target = native::pointer_target(window));
-    if let Some(target) = target {
+    if let Some(target) = target(cx) {
         native::send_pointer(target, kind, at);
     }
+}
+
+fn target(cx: &mut AsyncApp) -> Option<usize> {
+    let mut target = None;
+    with_window(cx, |window, _| target = native::pointer_target(window));
+    target
 }
 
 async fn run(command: &str, pointer: &mut Point<Pixels>, cx: &mut AsyncApp) {
@@ -376,6 +381,11 @@ async fn run(command: &str, pointer: &mut Point<Pixels>, cx: &mut AsyncApp) {
             }
             send(cx, Pointer::Up, to);
             *pointer = to;
+        }
+        "scroll" => {
+            if let Some(target) = target(cx) {
+                native::send_scroll(target, *pointer, number(0));
+            }
         }
         "key" => {
             if let Ok(keystroke) = Keystroke::parse(rest) {

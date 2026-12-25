@@ -9,6 +9,7 @@ use super::{
     glass::{Pane, MAX_PANES},
     glyphs::{CAP_HEIGHT, COLON, COLON_ADVANCE, DIGIT_ADVANCE},
     nav::Nav,
+    song::Song,
     wave::WaveField,
     ClockState, Look, SceneEvent, SceneInput, Tank,
 };
@@ -26,7 +27,7 @@ const GRAVITY: f32 = 1500.0;
 /// How fast the level finds a new height.
 const LEVEL_HZ: f32 = 0.55;
 /// Noise textures repeat after this many cells, so drifting ones can wrap.
-const NOISE_PERIOD: f64 = 256.0;
+pub const NOISE_PERIOD: f64 = 256.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -142,9 +143,8 @@ impl Dice {
 pub struct Simulation {
     pub input: SceneInput,
     pub glass: Vec<Pane>,
-    /// For how much longer it counts as moving.
-    glass_moves: f32,
     pub nav: Nav,
+    pub song: Song,
     pub look: Look,
     pub level: Spring,
     pub waves: WaveField,
@@ -201,8 +201,8 @@ impl Simulation {
         let level = input.tank().y_for(input.clock.minutes_of_water(input.now));
         let mut sim = Self {
             glass: Vec::new(),
-            glass_moves: 0.0,
             nav: Nav::default(),
+            song: Song::default(),
             look: input.look,
             level: Spring::new(level, LEVEL_HZ, 0.82),
             waves: WaveField::new(COLUMNS, input.width),
@@ -268,11 +268,26 @@ impl Simulation {
 
     /// The panes in front of the scene from now on.
     pub fn set_glass(&mut self, panes: &[Pane]) {
-        if self.glass != panes {
-            self.glass.clear();
-            self.glass.extend(panes.iter().take(MAX_PANES));
-            self.glass_moves = 0.2;
-        }
+        self.glass.clear();
+        self.glass.extend(panes.iter().take(MAX_PANES));
+    }
+
+    /// Whether the interface has moved something in front of the water.
+    pub fn moves_front(&self, input: &SceneInput, panes: &[Pane]) -> bool {
+        self.glass != panes[..panes.len().min(MAX_PANES)]
+            || self.input.nav != input.nav
+            || self.input.song != input.song
+    }
+
+    /// Whether it says anything new about the rest.
+    pub fn moves_water(&self, input: &SceneInput) -> bool {
+        let same = SceneInput {
+            now: input.now,
+            nav: input.nav,
+            song: input.song,
+            ..self.input
+        };
+        same != *input
     }
 
     pub fn event(&mut self, event: SceneEvent) {
@@ -403,7 +418,8 @@ impl Simulation {
         self.clock_opacity.value >= 0.01 && !self.slots.iter().all(still)
     }
 
-    /// Anything but the digits and the level is on its way somewhere.
+    /// Anything but the digits and the level is on its way somewhere. What's in front
+    /// of the water doesn't count.
     fn changing(&self) -> bool {
         let clock_moving = self.clock.iter().any(|s| !s.settled(0.05));
         !(self.frost.settled(0.002)
@@ -416,7 +432,6 @@ impl Simulation {
             && self.flow.settled(0.002)
             && self.flash < 0.004
             && self.beads.iter().all(Bead::settled)
-            && self.nav.settled()
             && !clock_moving
             && self.look.close_to(&self.input.look))
     }
@@ -427,7 +442,6 @@ impl Simulation {
     pub fn lively(&self) -> bool {
         let falling = |p: &Particle| matches!(p.kind, Kind::Drop | Kind::Spray);
         self.changing()
-            || self.glass_moves > 0.0
             || self.grab.value > 0.5
             || (self.level.value - self.level.target).abs() > 2.0
             || self.rain.value > 0.02
@@ -435,7 +449,13 @@ impl Simulation {
             || self.particles.iter().any(falling)
     }
 
-    /// Nothing moves on its own: motion is off or the water froze over.
+    /// Something in front of the water is on its way.
+    pub fn front_moves(&self) -> bool {
+        !(self.nav.settled() && self.song.settled())
+    }
+
+    /// The water doesn't move on its own: motion is off or it froze over. What's in
+    /// front of it still may.
     pub fn resting(&self) -> bool {
         (self.input.reduce_motion || self.flow.value < 0.01) && !self.animating()
     }
@@ -508,7 +528,7 @@ impl Simulation {
         let total = clock.total.as_secs_f32().max(1e-3);
         let left = (clock.remaining(now).as_secs_f32() / total).clamp(0.0, 1.0);
         self.nav.step(self.input.nav, (clock.state, left), dt, instant);
-        self.glass_moves = (self.glass_moves - dt).max(0.0);
+        self.song.step(self.input.song, now, dt, instant);
     }
 
     fn advance_waves(&mut self, dt: f32, flow: f32, level_speed: f32) {
@@ -858,7 +878,7 @@ pub fn clock_text(remaining: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene::{BeadsBox, Clock, Day, DigitsBox, GaugeBox};
+    use crate::scene::{glass::Cut, nav::NavBox, BeadsBox, Clock, Day, DigitsBox, GaugeBox};
 
     fn input(state: ClockState, rest: bool) -> SceneInput {
         let now = Instant::now();
@@ -950,6 +970,42 @@ mod tests {
         };
         assert!(lag_after(true) < 6.0);
         assert!(lag_after(false) > 30.0);
+    }
+
+    #[test]
+    fn what_is_in_front_moves_without_the_water() {
+        let mut paused = input(ClockState::Paused, false);
+        let at = |current: usize| {
+            Some(NavBox {
+                center_x: 44.0,
+                center_y: 360.0,
+                current,
+                hovered: None,
+            })
+        };
+        paused.nav = at(0);
+        let mut sim = Simulation::new(paused);
+        run(&mut sim, 9.0);
+        assert!(sim.resting() && !sim.front_moves());
+
+        let pane = |x: f32| Pane::new([x, 20.0, 80.0, 32.0], 10.0, Cut::Menu);
+        assert!(sim.moves_front(&paused, &[pane(10.0)]));
+        sim.set_glass(&[pane(10.0)]);
+        assert!(!sim.moves_front(&paused, &[pane(10.0)]));
+        assert!(sim.moves_front(&paused, &[pane(11.0)]));
+        // Not even when there are more than it takes.
+        let many = vec![pane(10.0); MAX_PANES + 3];
+        sim.set_glass(&many);
+        assert!(!sim.moves_front(&paused, &many));
+
+        paused.nav = at(3);
+        assert!(sim.moves_front(&paused, &many) && !sim.moves_water(&paused));
+        sim.update(paused);
+        run(&mut sim, 0.1);
+        assert!(sim.front_moves(), "the lens is on its way");
+        assert!(sim.resting() && !sim.lively());
+        paused.calm = 1.0;
+        assert!(sim.moves_water(&paused));
     }
 
     #[test]

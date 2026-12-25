@@ -6,7 +6,7 @@ use std::{cell::RefCell, rc::Rc, time::Instant};
 
 use gpui::{
     anchored, canvas, deferred, div, point, prelude::*, px, radians, size, AnyElement, App, Bounds,
-    Context, ElementId, MouseButton, Pixels, SharedString, TextRun, Transformation, Window,
+    Context, ElementId, MouseButton, Pixels, SharedString, Transformation, Window,
 };
 
 use crate::{
@@ -14,13 +14,14 @@ use crate::{
     motion::Spring,
     native::{self, Haptic},
     scene::glass::Cut,
-    theme::Theme,
+    theme::{radius, Theme},
     ui::{
         components::{hover_track, icon_sized},
         glass::{self, Shape},
         lerp,
-        pill::pill,
+        pill::{pill, Highlight},
         root::RootView,
+        shaped,
     },
 };
 
@@ -31,9 +32,11 @@ const CHEVRON: f32 = 14.;
 const GAP: f32 = 8.;
 /// How far the menu sticks out to the right of its button.
 const BEYOND: f32 = 8.;
-const RADIUS: f32 = 18.;
-const PAD: f32 = 6.;
+/// The rows are tiles like the button, and the corners of the menu run alongside
+/// theirs.
 const ROW: f32 = 34.;
+const PAD: f32 = 5.;
+const RADIUS: f32 = 16.;
 const LEAST: f32 = 190.;
 /// The capsule that comes out first.
 const DROP: (f32, f32) = (52., 24.);
@@ -112,12 +115,6 @@ impl Flow {
     fn resting(&self) -> bool {
         self.out.settled(0.003) && self.open.settled(0.002)
     }
-
-    /// What it will look like in a frame, which is when the scene gets to it.
-    fn ahead(&self) -> (f32, f32) {
-        let soon = |mut spring: Spring| spring.step(1. / 60.);
-        (soon(self.out), soon(self.open))
-    }
 }
 
 const OPENS: f32 = 2.5;
@@ -143,12 +140,12 @@ fn shape(button: Bounds<Pixels>, menu: Bounds<Pixels>, (out, open): (f32, f32)) 
         *edge = px(lerp(from.into(), to.into(), open));
     }
     let [left, top, right, bottom] = edges;
+    let bounds = Bounds::from_corners(point(left, top), point(right, bottom));
     Shape {
-        bounds: Bounds::from_corners(point(left, top), point(right, bottom)),
-        radius: px(lerp(DROP.1 / 2., RADIUS, open.min(1.))),
-        other: Some((button, px(BUTTON / 2.))),
+        other: Some((button, radius::TILE)),
         // Inside of the button it would only make that swell.
         join: lerp(1., NECK, out.clamp(0., 1.)),
+        ..Shape::new(bounds, px(lerp(DROP.1 / 2., RADIUS, open.min(1.))))
     }
 }
 
@@ -180,15 +177,7 @@ pub fn dropdown(
     // Everything about its size is known from the start: it can't jump on its way.
     let font = window.text_style().font();
     let wide = |text: &SharedString| {
-        let run = TextRun {
-            len: text.len(),
-            font: font.clone(),
-            color: theme.text,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let line = window.text_system().shape_line(text.clone(), px(TEXT), &[run], None);
+        let line = shaped(text.clone(), TEXT, font.clone(), theme.text, window);
         f32::from(line.width).ceil()
     };
     let current = choices.iter().find(|choice| choice.selected);
@@ -237,7 +226,7 @@ pub fn dropdown(
         .flex_none()
         .w(px(button_w))
         .h(px(BUTTON))
-        .rounded_full()
+        .rounded(radius::TILE)
         .cursor_pointer()
         .active(|s| s.opacity(0.84))
         .on_hover(track.on_hover())
@@ -248,7 +237,7 @@ pub fn dropdown(
         .child(place.absolute().inset_0())
         // Runs along with the pointer, for the glass to know how much light it gets.
         .child(track.animate(div().absolute(), 230, |t| t, |d, _| d))
-        .child(glass::knob(px(BUTTON / 2.), false, Some(track.lift()), &theme))
+        .child(glass::knob(radius::TILE, false, Some(track.lift()), &theme))
         .child(face());
 
     // Nothing else can be used while it's open, and the page under it stays put.
@@ -275,7 +264,6 @@ pub fn dropdown(
             point(menu_size.width - px(BEYOND + button_w), button_y),
             size(px(button_w), px(BUTTON)),
         );
-        let ahead = shape(button, all, flow.borrow().ahead());
         let shape = shape(button, all, (out, open));
         let glass = {
             let theme = theme.clone();
@@ -283,9 +271,8 @@ pub fn dropdown(
                 |_, _, _| {},
                 move |bounds, _, window, _| {
                     let alpha = (out * 6.).clamp(0., 1.);
-                    let by = bounds.origin;
-                    let (shape, ahead) = (shape.moved(by), ahead.moved(by));
-                    glass::paint_over(&shape, &ahead, Cut::Menu, alpha, &theme, window);
+                    let shape = shape.moved(bounds.origin);
+                    glass::paint_over(&shape, Cut::Menu, alpha, &theme, window);
                 },
             )
         };
@@ -311,11 +298,10 @@ pub fn dropdown(
                     .px(px(14.))
                     .cursor_pointer()
                     .when(over == Some(ix), |d| d.child(highlight.mark(ix)))
-                    .child(div().relative().opacity(ink).child(choice.label))
                     .when(choice.selected, |d| {
-                        let check = icon_sized(Icon::Check, px(14.), theme.accent_text);
-                        d.child(div().relative().opacity(ink).child(check))
+                        d.child(glass::lit(radius::TILE, ink, &theme))
                     })
+                    .child(div().relative().opacity(ink).child(choice.label))
                     .on_hover(cx.listener(move |_, entered: &bool, _, cx| {
                         let mut flow = flow.borrow_mut();
                         match (*entered, flow.over) {
@@ -360,7 +346,7 @@ pub fn dropdown(
                     .text_size(px(TEXT))
                     .text_color(theme.text)
                     .whitespace_nowrap()
-                    .child(highlight.highlight(px(RADIUS - PAD), &theme))
+                    .child(highlight.highlight(radius::TILE, Highlight::Pointed, &theme))
                     .children(rows),
             );
         // The button is part of the glass now, so what's on it goes on top again.

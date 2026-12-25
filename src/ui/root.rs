@@ -28,12 +28,13 @@ use crate::{
     timer::Phase,
     ui::{
         components::{
-            ease_out_cubic, icon, icon_button, icon_sized, StyledExt as _, Symbol, WindowDrag,
+            ease_out_cubic, icon, icon_button, icon_sized, symbol, StyledExt as _, Symbol,
+            WindowDrag,
         },
         glass,
         nav::{self, Bar},
         on_model,
-        player::{self, Floating},
+        player::{self, Player},
         settings_page, stats_page, tasks_page,
         text_input::{TextInput, TextInputEvent},
         timer_page,
@@ -302,7 +303,7 @@ pub struct RootView {
     water: Water,
     pub parts: Parts,
     pub bar: Bar,
-    pub player: Floating,
+    pub player: Player,
     rounded_wallpaper: RoundedWallpaperCache,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -424,7 +425,7 @@ impl RootView {
             water: Water::default(),
             parts: Parts::new(bar_open),
             bar: Bar::default(),
-            player: Floating::default(),
+            player: Player::default(),
             rounded_wallpaper: RoundedWallpaperCache::default(),
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -558,7 +559,7 @@ impl RootView {
             .text_color(theme.text)
             .opacity(shown)
             .top(px(5. * (1. - shown)))
-            .child(icon(glyph).text_color(theme.accent_text))
+            .child(symbol(glyph, 17., true, false, theme))
             .child(div().min_w_0().ellipsis_child(title));
         Some(title.into_any_element())
     }
@@ -736,47 +737,34 @@ impl RootView {
         )
     }
 
-    /// Floating error toast, on every page.
+    /// Something went wrong. Says so in front of everything, on every page.
     fn error_toast(&self, cx: &App) -> Option<AnyElement> {
         let message = self.model.read(cx).error.clone()?;
-        let theme = Theme::get(cx);
-        let model = self.model.clone();
-        Some(
-            div()
-                .id("error-toast")
-                .absolute()
-                .bottom(px(16.))
-                .right(px(16.))
-                .max_w(px(420.))
-                .rounded(radius::LG)
-                .bg(theme.surface)
-                .border_1()
-                .border_color(with_alpha(theme.danger, 0.45))
-                .shadow(theme.popover_shadow())
-                .overflow_hidden()
-                .cursor_pointer()
-                .occlude()
-                .on_click(on_model(&model, |m, cx| m.dismiss_error(cx)))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .px(px(14.))
-                        .py(px(10.))
-                        .bg(with_alpha(theme.danger, 0.12))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(px(13.))
-                                .text_color(theme.danger)
-                                .child(message),
-                        )
-                        .child(icon_sized(Icon::X, px(14.), theme.danger)),
-                )
-                .into_any_element(),
-        )
+        let theme = Theme::get(cx).clone();
+        let words = div()
+            .flex_1()
+            .min_w_0()
+            .text_size(px(13.))
+            .child(message);
+        let toast = div()
+            .id("error-toast")
+            .absolute()
+            .bottom(px(16.))
+            .right(px(16.))
+            .max_w(px(420.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .px(px(14.))
+            .py(px(11.))
+            .cursor_pointer()
+            .occlude()
+            .on_click(on_model(&self.model, |m, cx| m.dismiss_error(cx)))
+            .child(glass::tile(radius::of(42.), &theme))
+            .child(icon_sized(Icon::Alert, px(18.), theme.danger))
+            .child(words)
+            .child(icon_sized(Icon::X, px(13.), theme.text_muted));
+        Some(toast.into_any_element())
     }
 
     /// Starts the native glass / native video backdrop frame.
@@ -831,12 +819,9 @@ impl RootView {
                 // The tank takes on the cover on the poster.
                 Some(cover) if enki.page == Page::Wrapped => {
                     let theme = Theme::get(cx).around(cover.tint);
-                    input.look = Look::new(
-                        theme.accent,
-                        theme.is_dark,
-                        theme.scrim,
-                        cover_dim(cover.light, theme.is_dark),
-                    );
+                    let dim = cover_dim(cover.light, theme.is_dark);
+                    input.look = Look::new(theme.accent, theme.is_dark, theme.scrim, dim)
+                        .playing(enki.song_colors);
                     Wall::File(cover.path.clone())
                 }
                 _ => enki.scene_wall(),
@@ -921,7 +906,7 @@ fn window_controls(theme: &Theme) -> impl IntoElement {
             .items_center()
             .justify_center()
             .size(px(26.))
-            .rounded_full()
+            .rounded(radius::of(26.))
             .hover(move |s| s.bg(hover))
             .window_control_area(area)
             .child(

@@ -15,15 +15,17 @@ use crate::{
     theme::{display_font, radius, with_alpha, Theme},
     ui::{
         components::{
-            button, card, icon, icon_sized, keycap, section_label, segmented, setting_row,
-            ButtonKind, ClickHandler, SegmentOption, StyledExt as _, SurfaceExt as _,
+            button, card, icon_sized, keycap, section_label, setting_row, symbol, ButtonKind,
+            ClickHandler, StyledExt as _, SurfaceExt as _,
         },
         controls::{slider, stepper, toggle, SLIDER_WIDTH},
         glass,
         menu::{choices, dropdown},
         on_model,
         root::RootView,
-        scrolling, Room,
+        scrolling,
+        tabs::{tabs, Tab},
+        Room,
     },
 };
 
@@ -146,16 +148,22 @@ pub fn heading(
     let theme = Theme::get(cx).clone();
     let sections = SettingsSection::ALL
         .into_iter()
-        .map(|section| SegmentOption {
+        .map(|section| Tab {
+            glyph: match section {
+                SettingsSection::General => Icon::Switches,
+                SettingsSection::Appearance => Icon::Contrast,
+                SettingsSection::Timer => Icon::Clock,
+                SettingsSection::Notifications => Icon::Bell,
+                SettingsSection::Shortcuts => Icon::Keyboard,
+            },
             label: section.label().into(),
-            icon: None,
-            selected: section == current,
+            current: section == current,
             on_click: Box::new(on_model(&view.model, move |m, cx| {
                 m.navigate(Page::Settings(section), cx)
             })),
         })
         .collect();
-    segmented("settings-sections", true, &theme, window, cx, sections).into_any_element()
+    tabs("settings-sections", sections, &theme, window, cx)
 }
 
 fn general(view: &mut RootView, window: &mut Window, cx: &mut Context<RootView>) -> Vec<AnyElement> {
@@ -283,7 +291,7 @@ fn tank_preview(dark: bool, ends: (bool, bool), width: f32, theme: &Theme) -> Di
         colors.mark,
     ]
     .map(from_linear);
-    let corner = radius::LG;
+    let corner = radius::CARD;
     // The little bar goes first when there's no room next to the clock.
     let bar = ends.0 && width >= 84.;
     let digits = (width * 0.36).clamp(18., 30.);
@@ -390,10 +398,10 @@ fn scheme_tile(
             div()
                 .absolute()
                 .inset_0()
-                .rounded(radius::LG)
+                .rounded(radius::CARD)
                 .map(|d| if selected { d.border_2() } else { d.border_1() })
                 .border_color(if selected {
-                    theme.accent
+                    theme.lit.mark
                 } else {
                     theme.border_strong
                 }),
@@ -410,21 +418,19 @@ fn scheme_tile(
         .child(preview)
         .child(
             div()
+                .relative()
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .text_size(px(14.))
-                .text_color(if selected {
-                    theme.text
-                } else {
-                    theme.text_muted
-                })
-                .child(icon(glyph).size(px(15.)).text_color(if selected {
-                    theme.accent_text
-                } else {
-                    theme.text_muted
-                }))
-                .child(label),
+                .h(px(28.))
+                .pl(px(9.))
+                .pr(px(12.))
+                .text_size(px(13.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if selected { theme.text } else { theme.text_muted })
+                .when(selected, |d| d.child(glass::lit(radius::of(28.), 1., theme)))
+                .child(symbol(glyph, 16., selected, false, theme))
+                .child(div().relative().child(label)),
         )
         .on_click(set(model, move |s| s.color_scheme = scheme))
         .into_any_element()
@@ -483,7 +489,7 @@ fn appearance(
             .items_center()
             .justify_center()
             .size(px(30.))
-            .rounded(radius::MD)
+            .rounded(radius::of(30.))
             .border_2()
             .border_color(if selected {
                 theme.text
@@ -636,12 +642,12 @@ fn appearance(
         Some(wp) => div()
             .size(px(40.))
             .flex_none()
-            .rounded(radius::MD)
+            .rounded(radius::TILE)
             .overflow_hidden()
             .child(
                 img(ImageSource::from(wp.thumb.clone()))
                     .size_full()
-                    .rounded(radius::MD)
+                    .rounded(radius::TILE)
                     .object_fit(ObjectFit::Cover),
             )
             .into_any_element(),
@@ -652,7 +658,7 @@ fn appearance(
             .justify_center()
             .relative()
             .size(px(40.))
-            .child(glass::knob(radius::MD, false, None, theme))
+            .child(glass::knob(radius::TILE, false, None, theme))
             .child(div().relative().child(icon_sized(Icon::Image, px(18.), theme.text_muted)))
             .into_any_element(),
     };
@@ -863,41 +869,25 @@ fn timer(view: &RootView, slider_w: f32, cx: &App) -> Vec<AnyElement> {
                     .gap(px(4.))
                     .px(px(16.))
                     .py(px(12.))
-                    .rounded(radius::LG)
-                    .surface(format!("{id}-glass"), radius::LG, theme)
-                    .when(active, |d| d.child(glass::lit(radius::LG, theme)))
+                    .rounded(radius::CARD)
+                    .surface(format!("{id}-glass"), radius::CARD, theme)
+                    .when(active, |d| d.child(glass::lit(radius::CARD, 1., theme)))
                     .cursor_pointer()
                     .when(!active, |d| d.hover(move |s| s.bg(hover)))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(6.))
-                            .child(
-                                div()
-                                    .text_size(px(14.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if active {
-                                        theme.accent_text
-                                    } else {
-                                        theme.text
-                                    })
-                                    .child(name),
-                            )
-                            .when(active, |d| {
-                                d.child(icon_sized(Icon::Check, px(14.), theme.accent_text))
-                            }),
+                            .relative()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text)
+                            .child(name),
                     )
                     .child(
                         div()
+                            .relative()
                             .text_size(px(12.5))
                             .font(crate::theme::tabular_font())
-                            .text_color(if active {
-                                theme.accent_text
-                            } else {
-                                theme.text_muted
-                            })
+                            .text_color(if active { theme.text } else { theme.text_muted })
                             .child(format!("{f}/{sb}/{lb} min")),
                     )
                     .on_click(move |_, _, cx| {

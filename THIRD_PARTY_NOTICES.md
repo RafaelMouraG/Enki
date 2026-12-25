@@ -6,9 +6,10 @@ Enki incorporates or adapts the following third-party open-source components and
 
 ## Lucide Icons (and Feather Icons)
 
-Most SVG icons in `assets/icons/` are adapted from [Lucide](https://lucide.dev),
-redrawn at a thinner stroke width. Portions of Lucide are derived from
-[Feather](https://feathericons.com).
+The plain signs among the SVG icons in `assets/icons/` (check, cross, plus,
+minus, chevrons and arrows) are adapted from [Lucide](https://lucide.dev),
+redrawn at a heavier stroke width. The others were drawn for Enki. Portions of
+Lucide are derived from [Feather](https://feathericons.com).
 
 ```text
 ISC License

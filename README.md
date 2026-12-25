@@ -23,10 +23,10 @@ Um timer pomodoro para macOS e Ubuntu, escrito em Rust com [GPUI](https://gpui.r
 - **Barra de menus (macOS) / bandeja (Ubuntu)** com uma gota que esvazia junto com o tempo, o tempo restante e atalhos para iniciar, pausar, pular e reiniciar.
 - **Barra de vidro**: as páginas ficam em uma barra pequena na lateral, com a água passando por trás. Ao trocar de página, o destaque vira uma lente, atravessa os ícones entortando cada um e pousa no escolhido, que faz o seu próprio movimento: a água do cronômetro balança, as barras crescem, o disco gira. O nome aparece com o mouse em cima. Recolhida (`⌘/Ctrl + B`), a barra some pela borda e volta quando o mouse chega perto.
 - **Modo mini**: janela pequena que flutua sobre as outras.
-- **Música tocando agora**: mostra e controla Spotify e Apple Music (macOS) ou qualquer player MPRIS (Linux), sem login e funcionando com conta grátis, com pausa automática opcional nas pausas. No timer é um cartão; nas outras páginas, uma gota de vidro com a capa, que se abre com o mouse em cima.
+- **Música tocando agora**: mostra e controla Spotify e Apple Music (macOS) ou qualquer player MPRIS (Linux), sem login e funcionando com conta grátis, com pausa automática opcional nas pausas. A música é um líquido nas cores da capa, que enche o cartão conforme toca: com o mouse em cima aparece o tempo, e clicar ou arrastar pula para outro ponto. Nas outras páginas ela vira uma gota de vidro com a capa, que se abre com o mouse em cima.
 - **Aparência**: sistema/claro/escuro, 7 cores de destaque, imagem ou vídeo de fundo (visto através da água) com desfoque, e "usar cores do papel de parede" (o destaque, a água e um leve tom das superfícies vêm da imagem).
-- **Vidro líquido**: o vidro é desenhado pelo app, junto com a água, no macOS e no Ubuntu. Ele entorta o que está atrás, separa as cores nas bordas e pega luz nos cantos. Os menus brotam do botão como uma gota, e os interruptores e sliders têm uma gota que estica no caminho. No Ubuntu, os menus e o que mais abre por cima do conteúdo são opacos. Com o relógio d'água desligado, o macOS 26 ou mais novo usa o Liquid Glass do sistema (`NSGlassEffectView`). Quem não gosta de vidro escolhe o material translúcido ou o sólido nas configurações.
-- **Qualidade da água**: alta, equilibrada ou econômica (até 60, 40 ou 24 quadros por segundo). A taxa cai sozinha quando a água está calma, em outras páginas e com a janela em segundo plano, e o desenho para com o timer pausado ou com a janela escondida. Com "reduzir movimento", só o nível muda.
+- **Vidro líquido**: o vidro é desenhado pelo app, junto com a água, no macOS e no Ubuntu. Ele entorta o que está atrás, separa as cores nas bordas e pega luz nos cantos. Os menus brotam do botão como uma gota, e o que está ligado ou é o atual acende na cor da água. No Ubuntu, os menus e o que mais abre por cima do conteúdo são opacos. Com o relógio d'água desligado, o macOS 26 ou mais novo usa o Liquid Glass do sistema (`NSGlassEffectView`). Quem não gosta de vidro escolhe o material translúcido ou o sólido nas configurações.
+- **Qualidade da água**: alta, equilibrada ou econômica (até 60, 40 ou 24 quadros por segundo). A taxa cai sozinha quando a água está calma, em outras páginas e com a janela em segundo plano, e a água para com o timer pausado ou com a janela escondida. O vidro em movimento acompanha a taxa da tela. Com "reduzir movimento", só o nível muda.
 - **Feedback tátil**: no trackpad Force Touch do Mac, os botões do timer, o seletor de fase e os interruptores dão um toque, e os sliders das configurações "travam" em cada posição com um clique sentido no dedo.
 - Notificações nativas e som ao fim de cada fase.
 
@@ -142,7 +142,7 @@ Em builds de debug, algumas variáveis ajudam a gerar screenshots:
 - `ENKI_DEBUG_MINI=1` abre o modo mini.
 - `ENKI_DEBUG_MENU=glass|effect|sound` abre um dropdown das configurações.
 - `ENKI_DEBUG_SYNC=1` carrega a imagem de fundo antes do primeiro quadro e desliga animações.
-- `ENKI_DEBUG_PLAYING="título|artista|capa.png"` finge que uma música está tocando.
+- `ENKI_DEBUG_PLAYING="título|artista|capa.png|segundos|duração"` finge que uma música está tocando. Com várias, separadas por `;`, os botões passam de uma para a outra.
 - `ENKI_DEBUG_SCRIPT="wait 800; page tasks; shot /tmp/tarefas.png; quit"` (ou `@arquivo`) dirige a janela principal: cliques, teclas, tamanhos, capturas e gravações. Os comandos estão no topo de `src/debug.rs`; as capturas só funcionam no macOS.
 - `ENKI_DEBUG_QUIET=1` abre sem tomar o foco do teclado.
 - `ENKI_DEBUG_UNSEEN=1` faz os roteiros funcionarem com a janela coberta ou a tela bloqueada (macOS).
@@ -183,6 +183,6 @@ src/
 - **Framework de UI:** [GPUI](https://gpui.rs) ([Zed Industries](https://github.com/zed-industries/zed), Apache-2.0) — `src/ui/text_input.rs` é adaptado do exemplo `input.rs` do GPUI.
 - **Água:** desenhada com [wgpu](https://github.com/gfx-rs/wgpu) (MIT ou Apache-2.0). A luz no fundo segue o método de cáusticas de [Evan Wallace](https://medium.com/@evanwallace/rendering-realtime-caustics-in-webgl-2a99a29a0b2c).
 - **Fonte do relógio e dos títulos:** [M PLUS Rounded 1c](https://fonts.google.com/specimen/M+PLUS+Rounded+1c) (SIL Open Font License 1.1), só com os caracteres usados.
-- **Ícones:** [Lucide](https://lucide.dev) (licença ISC; porções derivadas do [Feather](https://feathericons.com), licença MIT), redesenhados com traço mais fino.
+- **Ícones:** desenhados para o Enki. Os sinais simples (✓, ×, +, setas) vêm do [Lucide](https://lucide.dev) (licença ISC; porções derivadas do [Feather](https://feathericons.com), licença MIT), com traço mais grosso.
 
 Distribuído sob a licença **MIT** — veja [LICENSE](LICENSE) e [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

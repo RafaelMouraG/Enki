@@ -144,6 +144,9 @@ mod fallback {
 
     #[cfg(debug_assertions)]
     pub fn send_pointer(_: usize, _: Pointer, _: gpui::Point<Pixels>) {}
+
+    #[cfg(debug_assertions)]
+    pub fn send_scroll(_: usize, _: gpui::Point<Pixels>, _: f32) {}
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -679,20 +682,24 @@ mod mac {
         gpui_view(window).map(|view| view as usize)
     }
 
+    #[cfg(debug_assertions)]
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CGPoint {
+        x: f64,
+        y: f64,
+    }
+
+    #[cfg(debug_assertions)]
+    unsafe impl objc::Encode for CGPoint {
+        fn encode() -> objc::Encoding {
+            unsafe { objc::Encoding::from_str("{CGPoint=dd}") }
+        }
+    }
+
     /// Calls the view's own mouse handlers with a made-up `NSEvent`.
     #[cfg(debug_assertions)]
     pub fn send_pointer(target: usize, kind: Pointer, at: gpui::Point<Pixels>) {
-        #[repr(C)]
-        #[derive(Clone, Copy)]
-        struct CGPoint {
-            x: f64,
-            y: f64,
-        }
-        unsafe impl objc::Encode for CGPoint {
-            fn encode() -> objc::Encoding {
-                unsafe { objc::Encoding::from_str("{CGPoint=dd}") }
-            }
-        }
         let view = target as Id;
         let event_type: usize = match kind {
             Pointer::Down => 1,
@@ -728,6 +735,40 @@ mod mac {
                 Pointer::Drag => msg_send![view, mouseDragged: event],
                 Pointer::Leave => msg_send![view, mouseExited: event],
             };
+        }
+    }
+
+    /// The same for the wheel, `by` pixels further down.
+    #[cfg(debug_assertions)]
+    pub fn send_scroll(target: usize, at: gpui::Point<Pixels>, by: f32) {
+        extern "C" {
+            fn CGEventCreateScrollWheelEvent2(
+                source: *const c_void,
+                units: u32,
+                wheels: u32,
+                down: i32,
+                right: i32,
+                third: i32,
+            ) -> *const c_void;
+            fn CGEventSetLocation(event: *const c_void, location: CGPoint);
+            fn CGMainDisplayID() -> u32;
+            fn CGDisplayBounds(display: u32) -> CGRect;
+        }
+        const PIXELS: u32 = 0;
+        let view = target as Id;
+        unsafe {
+            let event = CGEventCreateScrollWheelEvent2(std::ptr::null(), PIXELS, 1, -by as i32, 0, 0);
+            // It belongs to no window: what GPUI takes for a place in its own is one on
+            // the screen, from the bottom.
+            let up = bounds_of(view).h - f32::from(at.y) as f64;
+            let location = CGPoint {
+                x: f32::from(at.x) as f64,
+                y: CGDisplayBounds(CGMainDisplayID()).h - up,
+            };
+            CGEventSetLocation(event, location);
+            let wheel: Id = msg_send![class!(NSEvent), eventWithCGEvent: event];
+            let _: () = msg_send![view, scrollWheel: wheel];
+            CFRelease(event);
         }
     }
 

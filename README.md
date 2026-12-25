@@ -21,11 +21,11 @@ Um timer pomodoro para macOS e Ubuntu, escrito em Rust com [GPUI](https://gpui.r
 - **Estatísticas**: foco de hoje, sequência de dias, recorde, gráficos interativos (tubos que enchem com os últimos 7 dias e um lago de bolhas com os últimos 6 meses), histórico de sessões recentes, registro manual e exportação em CSV.
 - **Wrapped**: retrospectiva das músicas e artistas mais ouvidos por período (7 dias, mês, ano ou tudo), com filtro para músicas ouvidas durante o foco, em um pôster com a capa e as cores do artista mais ouvido.
 - **Barra de menus (macOS) / bandeja (Ubuntu)** com uma gota que esvazia junto com o tempo, o tempo restante e atalhos para iniciar, pausar, pular e reiniciar.
-- **Barra lateral em forma de régua**: as páginas são marcas na parede do tanque, de frente para a escala de minutos, com os nomes direto sobre a água. Uma pérola desliza até a página atual e mexe a água ao atravessar a superfície. No timer, levar o mouse até a régua mostra também as tarefas abertas. Recolhida (`⌘/Ctrl + B`), ficam só as marcas, e os nomes aparecem quando o mouse chega perto.
+- **Barra de vidro**: as páginas ficam em uma barra pequena na lateral, com a água passando por trás. Ao trocar de página, o destaque vira uma lente, atravessa os ícones entortando cada um e pousa no escolhido, que faz o seu próprio movimento: a água do cronômetro balança, as barras crescem, o disco gira. O nome aparece com o mouse em cima. Recolhida (`⌘/Ctrl + B`), a barra some pela borda e volta quando o mouse chega perto.
 - **Modo mini**: janela pequena que flutua sobre as outras.
-- **Música tocando agora**: mostra e controla Spotify e Apple Music (macOS) ou qualquer player MPRIS (Linux), sem login e funcionando com conta grátis, com pausa automática opcional nas pausas.
+- **Música tocando agora**: mostra e controla Spotify e Apple Music (macOS) ou qualquer player MPRIS (Linux), sem login e funcionando com conta grátis, com pausa automática opcional nas pausas. No timer é um cartão; nas outras páginas, uma gota de vidro com a capa, que se abre com o mouse em cima.
 - **Aparência**: sistema/claro/escuro, 7 cores de destaque, imagem ou vídeo de fundo (visto através da água) com desfoque, e "usar cores do papel de parede" (o destaque, a água e um leve tom das superfícies vêm da imagem).
-- **Vidro líquido**: no macOS 26 ou mais novo, os cartões e os controles do timer usam o Liquid Glass do sistema (`NSGlassEffectView`), que refrata a imagem de fundo. No Ubuntu e em macOS mais antigos o vidro é desenhado pelo app: superfícies translúcidas com borda iluminada. Quem não gosta de vidro escolhe o material translúcido ou o sólido nas configurações.
+- **Vidro líquido**: o vidro é desenhado pelo app, junto com a água, no macOS e no Ubuntu. Ele entorta o que está atrás, separa as cores nas bordas e pega luz nos cantos. Os menus brotam do botão como uma gota, e os interruptores e sliders têm uma gota que estica no caminho. No Ubuntu, os menus e o que mais abre por cima do conteúdo são opacos. Com o relógio d'água desligado, o macOS 26 ou mais novo usa o Liquid Glass do sistema (`NSGlassEffectView`). Quem não gosta de vidro escolhe o material translúcido ou o sólido nas configurações.
 - **Qualidade da água**: alta, equilibrada ou econômica (até 60, 40 ou 24 quadros por segundo). A taxa cai sozinha quando a água está calma, em outras páginas e com a janela em segundo plano, e o desenho para com o timer pausado ou com a janela escondida. Com "reduzir movimento", só o nível muda.
 - **Feedback tátil**: no trackpad Force Touch do Mac, os botões do timer, o seletor de fase e os interruptores dão um toque, e os sliders das configurações "travam" em cada posição com um clique sentido no dedo.
 - Notificações nativas e som ao fim de cada fase.
@@ -111,7 +111,7 @@ O ícone na bandeja usa o protocolo StatusNotifierItem, exibido pela extensão "
 | Reiniciar fase | `R` |
 | Timer / Tarefas / Estatísticas / Wrapped | `⌘/Ctrl + 1 / 2 / 3 / 4` |
 | Nova tarefa | `⌘/Ctrl + N` |
-| Abrir / recolher a barra lateral | `⌘/Ctrl + B` |
+| Mostrar / recolher a barra lateral | `⌘/Ctrl + B` |
 | Modo mini | `⌘/Ctrl + Shift + M` |
 | Configurações | `⌘/Ctrl + ,` |
 
@@ -147,6 +147,7 @@ Em builds de debug, algumas variáveis ajudam a gerar screenshots:
 - `ENKI_DEBUG_QUIET=1` abre sem tomar o foco do teclado.
 - `ENKI_DEBUG_UNSEEN=1` faz os roteiros funcionarem com a janela coberta ou a tela bloqueada (macOS).
 - `ENKI_DEBUG_FPS=1` mostra a taxa de quadros da água.
+- `ENKI_DEBUG_SLOW=8` deixa as molas da interface oito vezes mais lentas, para ver as animações de perto.
 - `ENKI_DEBUG_SCENE="agua.png state=run minutes=22"` desenha só a água em um arquivo, sem abrir janela.
 - `ENKI_DEBUG_SCENE_IMAGES=1` usa no macOS o caminho do Linux, em que o GPUI pinta os quadros da água.
 - `ENKI_DEBUG_SCENE_SOFTWARE=1` desenha a água mesmo sem placa de vídeo, bem devagar.
@@ -172,7 +173,7 @@ src/
   notify.rs      notificações e sons
   native.rs      Liquid Glass, camada da água e feedback tátil (macOS)
   debug.rs       roteiros e capturas para desenvolvimento
-  scene/         a água: simulação, shaders e a thread que desenha (wgpu)
+  scene/         a água e o vidro: simulação, shaders e a thread que desenha (wgpu)
   ui/            páginas e componentes
 ```
 

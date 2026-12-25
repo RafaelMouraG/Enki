@@ -1,3 +1,4 @@
+mod art;
 pub mod components;
 mod controls;
 mod day;

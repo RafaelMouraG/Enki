@@ -3,14 +3,15 @@
 use std::path::PathBuf;
 
 use gpui::{
-    div, img, linear_color_stop, linear_gradient, prelude::*, px, AnyElement, App, Context, Div,
-    FontWeight, ImageSource, ObjectFit, Window,
+    div, linear_color_stop, linear_gradient, prelude::*, px, AnyElement, App, Context, Div,
+    FontWeight, Window,
 };
 
 use crate::{
     store::{MusicWrapped, TopArtist, TopTrack, WrappedPeriod},
     theme::{display_font, radius, tabular_font, with_alpha, Theme},
     ui::{
+        art,
         components::{
             button, card, count_up, page_title, section_label, segmented, ButtonKind, SegmentOption,
             StyledExt as _, SurfaceExt as _,
@@ -516,12 +517,7 @@ fn rank_badge(rank: usize, theme: &Theme) -> Div {
 fn thumb(art_path: Option<&str>, name: &str, theme: &Theme) -> AnyElement {
     let corners = px(9.);
     if let Some(path) = art_path.map(PathBuf::from).filter(|p| p.exists()) {
-        return img(ImageSource::from(path))
-            .size(px(38.))
-            .flex_none()
-            .rounded(corners)
-            .object_fit(ObjectFit::Cover)
-            .into_any_element();
+        return art::cover(path, 38., corners).into_any_element();
     }
     let initial = name
         .chars()

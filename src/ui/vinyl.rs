@@ -4,16 +4,15 @@
 use std::{f32::consts::TAU, path::PathBuf, time::Instant};
 
 use gpui::{
-    canvas, div, img, linear_color_stop, linear_gradient, point, prelude::*, px, quad, size,
-    AnyElement, App, BorderStyle, Bounds, BoxShadow, Corners, Hsla, ImageSource, ObjectFit,
-    PathBuilder, Pixels, Point, Window,
+    canvas, div, linear_color_stop, linear_gradient, point, prelude::*, px, quad, size, AnyElement,
+    App, BorderStyle, Bounds, BoxShadow, Corners, Hsla, PathBuilder, Pixels, Point, Window,
 };
 
 use crate::{
     assets::Icon,
     motion::Spring,
     theme::{with_alpha, Theme},
-    ui::components::icon_sized,
+    ui::{art, components::icon_sized},
 };
 
 /// How far the record's center is from the sleeve's, in sleeves.
@@ -116,12 +115,7 @@ pub fn record(
         .items_center()
         .justify_center()
         .map(|d| match art {
-            Some(path) => d.child(
-                img(ImageSource::from(path))
-                    .size_full()
-                    .rounded(corner)
-                    .object_fit(ObjectFit::Cover),
-            ),
+            Some(path) => d.child(art::cover(path, sleeve, corner)),
             None => d.child(icon_sized(Icon::Music, px(sleeve * 0.3), theme.text_muted)),
         });
 

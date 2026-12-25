@@ -8,9 +8,9 @@
 use std::time::Instant;
 
 use gpui::{
-    canvas, div, img, point, prelude::*, px, size, AnyElement, App, Bounds, Context, CursorStyle,
-    DispatchPhase, Div, Entity, Font, FontWeight, HitboxBehavior, Hsla, ImageSource, MouseButton,
-    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Rgba, Window,
+    canvas, div, point, prelude::*, px, size, AnyElement, App, Bounds, Context, CursorStyle,
+    DispatchPhase, Div, Entity, Font, FontWeight, HitboxBehavior, Hsla, MouseButton,
+    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Rgba, Window,
 };
 
 use crate::{
@@ -27,6 +27,7 @@ use crate::{
     state::{Enki, Page},
     theme::{tabular_font, with_alpha, Theme},
     ui::{
+        art,
         components::{icon_button, icon_sized, StyledExt as _, Symbol},
         glass::{self, Filling, Shape},
         lerp,
@@ -135,14 +136,9 @@ fn filling(
 
 /// Its corners go with the ones of the glass around it.
 fn cover(playing: &Playing, size: f32, radius: f32, theme: &Theme) -> AnyElement {
-    let art = playing.song.art.clone();
-    let none = art.is_none();
-    let art: AnyElement = match art {
-        Some(path) => img(ImageSource::from(path))
-            .size_full()
-            .rounded(px(radius))
-            .object_fit(ObjectFit::Cover)
-            .into_any_element(),
+    let none = playing.song.art.is_none();
+    let art = match playing.song.art.clone() {
+        Some(path) => art::cover(path, size, px(radius)).into_any_element(),
         None => icon_sized(Icon::Music, px(size * 0.42), theme.text).into_any_element(),
     };
     div()

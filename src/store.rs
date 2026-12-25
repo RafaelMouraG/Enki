@@ -1160,8 +1160,11 @@ mod tests {
         assert!(secs.contains(&900));
 
         let stats = store.stats(7).unwrap();
-        assert_eq!(stats.today().pomodoros, 2);
-        assert_eq!(stats.today().focus_seconds, 2700);
+        // A 30-minute session recorded shortly after midnight starts on yesterday's local date.
+        let window_pomodoros: u32 = stats.days.iter().map(|(_, d)| d.pomodoros).sum();
+        let window_focus_seconds: u64 = stats.days.iter().map(|(_, d)| d.focus_seconds).sum();
+        assert_eq!(window_pomodoros, 2);
+        assert_eq!(window_focus_seconds, 2700);
         assert_eq!(stats.completed_focus, 2);
         assert_eq!(stats.skipped_focus, 0);
     }

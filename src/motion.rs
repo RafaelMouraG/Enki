@@ -2,6 +2,19 @@
 //! same at 24 and at 120 frames per second and can be redirected mid-flight
 //! without losing its speed.
 
+/// `ENKI_DEBUG_SLOW=8` makes everything take eight times as long, to look at it up
+/// close.
+fn pace() -> f32 {
+    if !cfg!(debug_assertions) {
+        return 1.0;
+    }
+    static PACE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *PACE.get_or_init(|| {
+        let slow = std::env::var("ENKI_DEBUG_SLOW").ok();
+        1.0 / slow.and_then(|times| times.parse().ok()).unwrap_or(1.0_f32).max(1.0)
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spring {
     pub value: f32,
@@ -38,6 +51,7 @@ impl Spring {
         if dt <= 0.0 {
             return self.value;
         }
+        let dt = dt * pace();
         let omega = std::f32::consts::TAU * self.frequency;
         let zeta = self.damping;
         let x0 = self.value - self.target;

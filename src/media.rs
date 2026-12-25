@@ -42,12 +42,30 @@ pub struct MediaWatcher {
 
 const POLL_EVERY: Duration = Duration::from_millis(1500);
 
+/// `ENKI_DEBUG_PLAYING="title|artist|cover.png"` stands in for a real player.
+fn pretended() -> Option<NowPlaying> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    let spec = std::env::var("ENKI_DEBUG_PLAYING").ok()?;
+    let mut parts = spec.split('|');
+    Some(NowPlaying {
+        player: "debug".into(),
+        title: parts.next()?.into(),
+        artist: parts.next().unwrap_or_default().into(),
+        playing: true,
+        art: parts.next().map(PathBuf::from),
+    })
+}
+
 impl MediaWatcher {
     pub fn spawn(enabled: bool) -> Self {
-        let current = Arc::new(Mutex::new(None));
+        let pretended = pretended();
+        let pretending = pretended.is_some();
+        let current = Arc::new(Mutex::new(pretended));
         let enabled = Arc::new(AtomicBool::new(enabled));
         let (tx, rx) = mpsc::channel::<MediaCommand>();
-        {
+        if !pretending {
             let current = current.clone();
             let enabled = enabled.clone();
             std::thread::Builder::new()

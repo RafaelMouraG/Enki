@@ -28,8 +28,6 @@ pub struct SessionRecord {
     pub seconds: u64,
     pub completed: bool,
     pub task_id: Option<String>,
-    /// What the user meant to do in this session, if they wrote it down.
-    pub intention: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -45,6 +43,7 @@ pub struct SessionItem {
     #[allow(dead_code)]
     pub task_id: Option<String>,
     pub task_title: Option<String>,
+    /// What the user meant to do in it. Older versions asked for it.
     pub intention: Option<String>,
 }
 
@@ -172,6 +171,17 @@ pub struct MusicWrapped {
     pub top_tracks: Vec<TopTrack>,
     pub top_artists: Vec<TopArtist>,
     pub top_player: Option<String>,
+}
+
+impl MusicWrapped {
+    /// The cover for the name on the poster: the top artist's, or the top
+    /// track's when no artist is known. Never someone else's.
+    pub fn cover(&self) -> Option<&str> {
+        match self.top_artists.first() {
+            Some(artist) => artist.art_path.as_deref(),
+            None => self.top_tracks.first()?.art_path.as_deref(),
+        }
+    }
 }
 
 pub struct Store {
@@ -384,9 +394,8 @@ impl Store {
     pub fn record_session(&self, s: &SessionRecord) -> Result<()> {
         self.conn.execute(
             "INSERT INTO sessions
-               (id, phase, started_at, ended_at, seconds, completed, task_id, intention,
-                updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?4)",
+               (id, phase, started_at, ended_at, seconds, completed, task_id, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?4)",
             params![
                 uuid::Uuid::new_v4().to_string(),
                 s.phase.key(),
@@ -395,7 +404,6 @@ impl Store {
                 s.seconds as i64,
                 s.completed,
                 s.task_id,
-                s.intention,
             ],
         )?;
         if s.phase == Phase::Focus && s.completed {
@@ -476,7 +484,6 @@ impl Store {
             seconds,
             completed: true,
             task_id,
-            intention: None,
         })
     }
 
@@ -730,14 +737,6 @@ impl Store {
         let mut artist_stmt = self.conn.prepare(
             "SELECT
                 MIN(artist),
-                (SELECT l2.art_path FROM listens l2
-                 WHERE l2.deleted = 0
-                   AND (?1 IS NULL OR l2.started_at >= ?1)
-                   AND (?2 = 0 OR l2.during_focus = 1)
-                   AND lower(l2.artist) = lower(l.artist)
-                   AND l2.art_path IS NOT NULL
-                 ORDER BY l2.started_at DESC
-                 LIMIT 1),
                 COUNT(*),
                 SUM(seconds),
                 COUNT(DISTINCT lower(title))
@@ -750,17 +749,20 @@ impl Store {
              ORDER BY SUM(l.seconds) DESC, COUNT(*) DESC, MIN(l.artist) ASC
              LIMIT 5",
         )?;
-        let top_artists = artist_stmt
+        let mut top_artists = artist_stmt
             .query_map(params![since, focus_flag], |r| {
                 Ok(TopArtist {
                     artist: r.get(0)?,
-                    art_path: r.get(1)?,
-                    plays: r.get::<_, i64>(2)?.max(0) as u32,
-                    seconds: r.get::<_, i64>(3)?.max(0) as u64,
-                    distinct_tracks: r.get::<_, i64>(4)?.max(0) as u32,
+                    art_path: None,
+                    plays: r.get::<_, i64>(1)?.max(0) as u32,
+                    seconds: r.get::<_, i64>(2)?.max(0) as u64,
+                    distinct_tracks: r.get::<_, i64>(3)?.max(0) as u32,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        for top in &mut top_artists {
+            top.art_path = self.artist_cover(&top.artist, since, focus_only)?;
+        }
 
         let top_player: Option<String> = self
             .conn
@@ -788,6 +790,49 @@ impl Store {
             top_artists,
             top_player,
         })
+    }
+
+    /// The cover of the artist's most heard song, among those still in the cache.
+    fn artist_cover(
+        &self,
+        artist: &str,
+        since: Option<i64>,
+        focus_only: bool,
+    ) -> Result<Option<String>> {
+        let mut covers = self.conn.prepare_cached(
+            "SELECT art_path
+             FROM listens
+             WHERE deleted = 0
+               AND art_path IS NOT NULL
+               AND lower(artist) = lower(?3)
+               AND (?1 IS NULL OR started_at >= ?1)
+               AND (?2 = 0 OR during_focus = 1)
+             GROUP BY lower(title), art_path
+             ORDER BY SUM(seconds) DESC, MAX(started_at) DESC",
+        )?;
+        // Songs used to be saved with the cover of the next one now and then,
+        // so a cover belongs to whoever played the most with it, or the last.
+        let mut theirs = self.conn.prepare_cached(
+            "SELECT lower(artist) = lower(?2)
+             FROM listens
+             WHERE deleted = 0 AND art_path = ?1
+             GROUP BY lower(artist)
+             ORDER BY COUNT(*) DESC, MAX(started_at) DESC
+             LIMIT 1",
+        )?;
+        let mut gone = None;
+        let mut rows = covers.query(params![since, i64::from(focus_only), artist])?;
+        while let Some(row) = rows.next()? {
+            let path: String = row.get(0)?;
+            if !theirs.query_row(params![path, artist], |r| r.get::<_, bool>(0))? {
+                continue;
+            }
+            if Path::new(&path).exists() {
+                return Ok(Some(path));
+            }
+            gone.get_or_insert(path);
+        }
+        Ok(gone)
     }
 
     #[allow(dead_code)]
@@ -862,7 +907,6 @@ mod tests {
                 seconds: 1500,
                 completed,
                 task_id: task.map(Into::into),
-                intention: None,
             })
             .unwrap();
     }
@@ -967,34 +1011,6 @@ mod tests {
     }
 
     #[test]
-    fn record_session_stores_intention() {
-        let store = Store::open_in_memory().unwrap();
-        let session = |intention: Option<&str>| SessionRecord {
-            phase: Phase::Focus,
-            started_at: 1_000,
-            ended_at: 2_500,
-            seconds: 1500,
-            completed: true,
-            task_id: None,
-            intention: intention.map(Into::into),
-        };
-        store
-            .record_session(&session(Some("Fechar o capítulo 2")))
-            .unwrap();
-        store.record_session(&session(None)).unwrap();
-        let mut stmt = store
-            .conn
-            .prepare("SELECT intention FROM sessions ORDER BY intention IS NULL")
-            .unwrap();
-        let stored: Vec<Option<String>> = stmt
-            .query_map([], |r| r.get(0))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
-        assert_eq!(stored, vec![Some("Fechar o capítulo 2".to_string()), None]);
-    }
-
-    #[test]
     fn tasks_roundtrip() {
         let store = Store::open_in_memory().unwrap();
         let a = store.add_task("  Escrever relatório ").unwrap();
@@ -1068,7 +1084,6 @@ mod tests {
                 seconds: 1500,
                 completed: true,
                 task_id: Some(task.id.clone()),
-                intention: None,
             })
             .unwrap();
         // A break (should NOT appear in recent_sessions).
@@ -1080,7 +1095,6 @@ mod tests {
                 seconds: 300,
                 completed: true,
                 task_id: None,
-                intention: None,
             })
             .unwrap();
         // Newer skipped focus linked to task (does not increment pomodoros).
@@ -1092,7 +1106,6 @@ mod tests {
                 seconds: 600,
                 completed: false,
                 task_id: Some(task.id.clone()),
-                intention: None,
             })
             .unwrap();
 
@@ -1324,5 +1337,88 @@ mod tests {
             store.music_wrapped_until(today, WrappedPeriod::All, false).unwrap().total_plays,
             0
         );
+    }
+
+    /// Plays `(title, artist, cover, seconds)` one after the other, all on the same day.
+    fn heard(plays: &[(&str, &str, Option<&str>, u64)]) -> MusicWrapped {
+        let store = Store::open_in_memory().unwrap();
+        let today = NaiveDate::from_ymd_opt(2026, 12, 24).unwrap();
+        let mut at = ts_on(today, 10);
+        for (title, artist, art, seconds) in plays {
+            store
+                .record_listen(&ListenRecord {
+                    title: (*title).into(),
+                    artist: (*artist).into(),
+                    player: "Spotify".into(),
+                    art_path: art.map(Into::into),
+                    started_at: at,
+                    seconds: *seconds,
+                    during_focus: false,
+                })
+                .unwrap();
+            at += *seconds as i64;
+        }
+        store.music_wrapped_until(today, WrappedPeriod::Month, false).unwrap()
+    }
+
+    #[test]
+    fn the_poster_shows_the_cover_of_the_artist_it_names() {
+        // The top song is by someone else.
+        let wrapped = heard(&[
+            ("Anyone, Anywhere", "Anathema", Some("/art/judgement.jpg"), 52),
+            ("Porch", "Pearl Jam", Some("/art/ten.jpg"), 211),
+            ("Flying", "Anathema", Some("/art/disaster.jpg"), 196),
+        ]);
+        assert_eq!(wrapped.top_artists[0].artist, "Anathema");
+        assert_eq!(wrapped.top_tracks[0].title, "Porch");
+        assert_eq!(wrapped.cover(), Some("/art/disaster.jpg"));
+
+        // The most heard song gives the cover, not the last one.
+        let wrapped = heard(&[
+            ("Flying", "Anathema", Some("/art/disaster.jpg"), 196),
+            ("Anyone, Anywhere", "Anathema", Some("/art/judgement.jpg"), 52),
+        ]);
+        assert_eq!(wrapped.cover(), Some("/art/disaster.jpg"));
+
+        // Nobody else's cover when theirs is unknown.
+        let wrapped = heard(&[
+            ("Flying", "Anathema", None, 196),
+            ("Anyone, Anywhere", "Anathema", None, 52),
+            ("Porch", "Pearl Jam", Some("/art/ten.jpg"), 211),
+        ]);
+        assert_eq!(wrapped.cover(), None);
+
+        // Without artists the poster names the song.
+        let wrapped = heard(&[("Rain", "", Some("/art/rain.jpg"), 90)]);
+        assert_eq!(wrapped.cover(), Some("/art/rain.jpg"));
+        assert_eq!(MusicWrapped::default().cover(), None);
+    }
+
+    #[test]
+    fn a_song_saved_with_the_next_cover_does_not_represent_its_artist() {
+        // "Creep" ended up with the cover of the song that came after it.
+        let wrapped = heard(&[
+            ("Wonderful", "Stone Temple Pilots", Some("/art/shangri.jpg"), 227),
+            ("Creep", "Stone Temple Pilots", Some("/art/grace.jpg"), 335),
+            ("Dream Brother", "Jeff Buckley", Some("/art/grace.jpg"), 330),
+        ]);
+        assert_eq!(wrapped.top_artists[0].artist, "Stone Temple Pilots");
+        assert_eq!(wrapped.cover(), Some("/art/shangri.jpg"));
+        assert_eq!(wrapped.top_artists[1].art_path.as_deref(), Some("/art/grace.jpg"));
+    }
+
+    #[test]
+    fn the_cover_of_an_artist_is_one_still_in_the_cache() {
+        let dir = std::env::temp_dir().join(format!("enki-covers-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let kept = dir.join("judgement.jpg");
+        std::fs::write(&kept, b"cover").unwrap();
+        let kept = kept.to_str().unwrap();
+        let wrapped = heard(&[
+            ("Flying", "Anathema", Some("/art/long-gone.jpg"), 196),
+            ("Anyone, Anywhere", "Anathema", Some(kept), 52),
+        ]);
+        assert_eq!(wrapped.cover(), Some(kept));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

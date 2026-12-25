@@ -7,17 +7,21 @@ use std::{
 };
 
 use gpui::{
-    canvas, div, linear_color_stop, linear_gradient, point, prelude::*, px, svg, Animation,
-    AnimationExt as _, AnyElement, App, AvailableSpace, Bounds, BoxShadow, ClickEvent, ContentMask,
-    CursorStyle, DispatchPhase, Div, Element, ElementId, FontWeight, GlobalElementId,
-    HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, ShapedLine, SharedString, Size, Svg, TextStyle, Window,
+    div, fill, point, prelude::*, px, size, svg, Animation, AnimationExt as _, AnyElement, App,
+    AvailableSpace, Bounds, BoxShadow, ClickEvent, ContentMask, Div, Element, ElementId,
+    FontWeight, GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton,
+    MouseMoveEvent, Pixels, ShapedLine, SharedString, Size, Svg, TextStyle, Window,
 };
 
 use crate::{
     assets::Icon,
-    native::{self, GlassStyle, Haptic},
-    theme::{mix_hsla, radius, with_alpha, Theme},
+    native::{self, Haptic},
+    scene::glass::Cut,
+    theme::{display_font, mix_hsla, radius, with_alpha, Theme},
+    ui::{
+        glass::{self, Lift},
+        pill::pill,
+    },
 };
 
 /// Smooth cubic deceleration for color, sheen and shadow transitions.
@@ -61,6 +65,11 @@ pub struct HoverTrack {
 }
 
 impl HoverTrack {
+    /// How far along it is, for glass to light up with.
+    pub fn lift(&self) -> Lift {
+        self.current.clone()
+    }
+
     pub fn on_hover(&self) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
         let state = self.state.clone();
         let reduce_motion = self.reduce_motion;
@@ -136,14 +145,16 @@ pub fn hover_track(
 }
 
 /// Soft, neutral diffused depth shadow for liquid glass controls (never harsh).
+/// Only in dark mode: shadows are drawn under the whole shape, and through pale
+/// glass they look like dirt.
 pub fn glass_shadow(is_dark: bool, rest: f32, t: f32) -> Vec<BoxShadow> {
     let t = t.clamp(0.0, 1.0);
     let strength = rest + (1.0 - rest) * t;
-    if strength <= 0.01 {
+    if strength <= 0.01 || !is_dark {
         return Vec::new();
     }
-    let alpha = if is_dark { 0.34 } else { 0.11 } * strength;
-    let ambient = if is_dark { 0.16 } else { 0.05 } * strength;
+    let alpha = 0.34 * strength;
+    let ambient = 0.16 * strength;
     vec![
         BoxShadow {
             color: with_alpha(gpui::black(), alpha),
@@ -158,59 +169,6 @@ pub fn glass_shadow(is_dark: bool, rest: f32, t: f32) -> Vec<BoxShadow> {
             spread_radius: px(0.),
         },
     ]
-}
-
-/// Monochromatic top meniscus highlight + subtle rotating specular sheen that
-/// glides smoothly across a rounded liquid-glass surface as `t: 0.0 → 1.0`.
-/// Every layer fills the full rounded quad so GPUI's SDF shader clips cleanly
-/// to circles and capsules with zero rectangular corner bleed.
-pub fn liquid_highlights(radius: Pixels, is_dark: bool, base: f32, t: f32) -> AnyElement {
-    let t = t.clamp(0.0, 1.0);
-    let top_alpha = if is_dark {
-        0.10 * base + 0.14 * t
-    } else {
-        0.48 * base + 0.30 * t
-    };
-    let rim_alpha = if is_dark {
-        0.18 * base + 0.24 * t
-    } else {
-        0.70 * base + 0.28 * t
-    };
-    let sheen_alpha = if is_dark { 0.14 * t } else { 0.38 * t };
-    let sheen_angle = 115. + 60. * t;
-
-    div()
-        .absolute()
-        .inset_0()
-        .rounded(radius)
-        .bg(linear_gradient(
-            180.,
-            linear_color_stop(with_alpha(gpui::white(), top_alpha), 0.0),
-            linear_color_stop(with_alpha(gpui::white(), 0.0), 0.55),
-        ))
-        .when(t > 0.01, |d| {
-            d.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .rounded(radius)
-                    .bg(linear_gradient(
-                        sheen_angle,
-                        linear_color_stop(with_alpha(gpui::white(), sheen_alpha), 0.0),
-                        linear_color_stop(with_alpha(gpui::white(), 0.0), 0.65),
-                    )),
-            )
-        })
-        .child(
-            // Crisp 1px top catchlight following the rounded edge.
-            div()
-                .absolute()
-                .inset_0()
-                .rounded(radius)
-                .border_t_1()
-                .border_color(with_alpha(gpui::white(), rim_alpha)),
-        )
-        .into_any_element()
 }
 
 /// Single-line text that truncates with `"…"` to fit its laid-out width.
@@ -245,15 +203,26 @@ fn shape_ellipsis_line(
     if text.is_empty() {
         return ShapedLine::default();
     }
+    let whole = |window: &mut Window| {
+        let run = text_style.to_run(text.len());
+        window
+            .text_system()
+            .shape_line(text.clone(), font_size, &[run], None)
+    };
     let display_text = match max_width {
         Some(width) if width <= px(0.) => SharedString::default(),
         Some(width) => {
+            // The wrapper adds up single characters. Kerned, the line may well fit.
+            let line = whole(window);
+            if line.width <= width + px(0.5) {
+                return line;
+            }
             let mut line_wrapper = cx.text_system().line_wrapper(text_style.font(), font_size);
             // Fresh single run every pass so repeated Taffy measurements never corrupt run lengths.
             let mut scratch_runs = vec![text_style.to_run(text.len())];
             line_wrapper.truncate_line(text.clone(), width, "…", &mut scratch_runs)
         }
-        None => text.clone(),
+        None => return whole(window),
     };
     if display_text.is_empty() {
         return ShapedLine::default();
@@ -273,6 +242,7 @@ type EllipsisState = Rc<RefCell<Option<EllipsisCache>>>;
 
 pub struct EllipsisTextLayout {
     text_style: TextStyle,
+    struck: bool,
     font_size: Pixels,
     line_height: Pixels,
     state: EllipsisState,
@@ -297,7 +267,10 @@ impl Element for EllipsisText {
         window: &mut Window,
         _cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let text_style = window.text_style();
+        let mut text_style = window.text_style();
+        // GPUI draws these with its underlines, which take things away here (see
+        // `glass::clear`).
+        let struck = text_style.strikethrough.take().is_some();
         let font_size = text_style.font_size.to_pixels(window.rem_size());
         let line_height = text_style
             .line_height
@@ -336,6 +309,7 @@ impl Element for EllipsisText {
             layout_id,
             EllipsisTextLayout {
                 text_style,
+                struck,
                 font_size,
                 line_height,
                 state,
@@ -396,9 +370,16 @@ impl Element for EllipsisText {
             let clip = bounds.intersect(&window.content_mask().bounds);
             if clip.size.width > px(0.) && clip.size.height > px(0.) {
                 window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
-                    let _ = cache
-                        .line
-                        .paint(bounds.origin, layout_state.line_height, window, cx);
+                    let (line, tall) = (&cache.line, layout_state.line_height);
+                    let _ = line.paint(bounds.origin, tall, window, cx);
+                    if layout_state.struck {
+                        // Halfway up the small letters.
+                        let baseline = (tall + line.ascent - line.descent) / 2.;
+                        let y = bounds.top() + baseline - line.ascent * 0.28;
+                        let at = point(bounds.left(), y);
+                        let through = Bounds::new(at, size(line.width, px(1.)));
+                        window.paint_quad(fill(through, layout_state.text_style.color));
+                    }
                 });
             }
         }
@@ -424,14 +405,10 @@ pub trait StyledExt: Styled + ParentElement + Sized {
 impl<T: Styled + ParentElement> StyledExt for T {}
 
 pub trait SurfaceExt: Styled + ParentElement + Sized {
-    /// A card surface: glass in the liquid style, a filled panel otherwise.
-    /// Call it on a `relative` element before adding other children.
+    /// Makes a card of it. Call it on a `relative` element before adding other
+    /// children.
     fn surface(self, key: impl Into<SharedString>, radius: Pixels, theme: &Theme) -> Self {
-        if theme.liquid() {
-            self.child(glass(key, radius, theme))
-        } else {
-            self.bg(theme.surface).border_1().border_color(theme.border)
-        }
+        self.child(glass::sheet(key, radius, theme))
     }
 }
 
@@ -469,62 +446,6 @@ impl WindowDrag {
     }
 }
 
-/// The backing of a glass surface. Put it first inside a `relative` container
-/// with the same corner radius. With native glass it places a Liquid Glass
-/// view under the container; otherwise it draws a translucent fill and a rim.
-pub fn glass(key: impl Into<SharedString>, radius: Pixels, theme: &Theme) -> AnyElement {
-    glass_styled(key, radius, false, theme)
-}
-
-/// `clear` is the more see-through variant, for small controls.
-pub fn glass_styled(
-    key: impl Into<SharedString>,
-    radius: Pixels,
-    clear: bool,
-    theme: &Theme,
-) -> AnyElement {
-    if theme.native_glass {
-        let key = key.into();
-        let style = GlassStyle {
-            radius,
-            tint: theme.glass_tint,
-            clear,
-            dark: theme.is_dark,
-        };
-        return canvas(
-            |_, _, _| {},
-            move |bounds, _, window, _| {
-                // Scrolled out of view: the native view isn't clipped by GPUI.
-                let visible = bounds.intersect(&window.content_mask().bounds);
-                if visible.size.width > px(1.) && visible.size.height > px(1.) {
-                    native::glass_place(window, key.clone(), visible, &style);
-                }
-            },
-        )
-        .absolute()
-        .inset_0()
-        .into_any_element();
-    }
-    div()
-        .absolute()
-        .inset_0()
-        .rounded(radius)
-        .bg(theme.glass_fill)
-        .border_1()
-        .border_color(theme.glass_rim)
-        .when(theme.drawn_glass, |d| {
-            d.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .rounded(radius)
-                    .border_t_1()
-                    .border_color(theme.glass_highlight),
-            )
-        })
-        .into_any_element()
-}
-
 pub fn icon(icon: Icon) -> Svg {
     svg().path(icon.path()).size(px(16.)).flex_none()
 }
@@ -537,22 +458,21 @@ pub fn icon_sized(icon: Icon, size: Pixels, color: Hsla) -> Svg {
         .text_color(color)
 }
 
-/// Circular frosted-glass icon button with monochromatic specular hover.
-pub fn icon_button(
-    id: impl Into<SharedString>,
-    glyph: Icon,
-    theme: &Theme,
-    window: &mut Window,
-    cx: &mut App,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    icon_button_sized(id, glyph, px(30.), theme, window, cx, on_click)
+/// A symbol to press.
+#[derive(Clone, Copy)]
+pub struct Symbol {
+    pub glyph: Icon,
+    pub size: f32,
+    /// How big the round button around it is.
+    pub room: f32,
+    /// Its color until the pointer is on it.
+    pub ink: Hsla,
 }
 
-pub fn icon_button_sized(
+/// A round button with a symbol. Its glass is only there with the pointer.
+pub fn icon_button(
     id: impl Into<SharedString>,
-    glyph: Icon,
-    box_size: Pixels,
+    symbol: Symbol,
     theme: &Theme,
     window: &mut Window,
     cx: &mut App,
@@ -560,62 +480,27 @@ pub fn icon_button_sized(
 ) -> AnyElement {
     let id: SharedString = id.into();
     let track = hover_track(id.clone(), theme.reduce_motion, window, cx);
-    let (muted, text, is_dark) = (theme.text_muted, theme.text, theme.is_dark);
-    let radius = box_size / 2.0;
-    let rest_fill = with_alpha(gpui::white(), 0.0);
-    let hover_fill = with_alpha(gpui::white(), if is_dark { 0.13 } else { 0.72 });
-    let rest_border = with_alpha(
-        if is_dark {
-            gpui::white()
-        } else {
-            gpui::black()
-        },
-        0.0,
-    );
-    let hover_border = with_alpha(
-        if is_dark {
-            gpui::white()
-        } else {
-            gpui::black()
-        },
-        if is_dark { 0.24 } else { 0.12 },
-    );
-
-    let visual = track.animate(
-        div()
-            .relative()
-            .flex()
-            .items_center()
-            .justify_center()
-            .size_full()
-            .rounded_full()
-            .border_1(),
-        220,
-        ease_out_cubic,
-        move |d, t| {
-            let tc = t.clamp(0.0, 1.0);
-            let glyph_color = mix_hsla(muted, text, tc);
-            d.bg(mix_hsla(rest_fill, hover_fill, tc))
-                .border_color(mix_hsla(rest_border, hover_border, tc))
-                .shadow(glass_shadow(is_dark, 0.0, tc))
-                .when(tc > 0.01, |d| {
-                    d.child(liquid_highlights(radius, is_dark, 0.0, tc))
-                })
-                .child(div().relative().child(icon(glyph).text_color(glyph_color)))
-        },
-    );
-
+    let Symbol { glyph, size, room, ink } = symbol;
+    let lit = theme.text;
+    let drawn = track.animate(div().relative(), 220, ease_out_cubic, move |d, t| {
+        let ink = mix_hsla(ink, lit, t.clamp(0., 1.));
+        d.child(icon_sized(glyph, px(size), ink))
+    });
     div()
         .id(id)
+        .relative()
         .flex()
         .flex_none()
-        .size(box_size)
+        .items_center()
+        .justify_center()
+        .size(px(room))
         .rounded_full()
         .cursor_pointer()
         .active(|s| s.opacity(0.8))
         .on_hover(track.on_hover())
         .on_click(on_click)
-        .child(visual)
+        .child(glass::knob(px(room / 2.), true, Some(track.lift()), theme))
+        .child(drawn)
         .into_any_element()
 }
 
@@ -626,8 +511,8 @@ pub enum ButtonKind {
     Ghost,
 }
 
-/// Rounded liquid-glass capsule button: frosted transparency, monochromatic
-/// top catchlight, soft diffused shadow and fluid specular sweep on hover.
+/// A capsule with a label. Made of glass, except for the ones that can stay in the
+/// background until the pointer is on them.
 pub fn button(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
@@ -640,123 +525,27 @@ pub fn button(
     let id: SharedString = id.into();
     let label: SharedString = label.into();
     let track = hover_track(id.clone(), theme.reduce_motion, window, cx);
-    let is_dark = theme.is_dark;
-    let liquid = theme.liquid();
-    let use_native = theme.native_glass && kind != ButtonKind::Ghost;
-    let glass_theme = theme.clone();
-    let glass_key = SharedString::from(format!("{id}-lg"));
-
-    let (bg, hover_bg, fg, hover_fg, border, hover_border, base_highlight, base_shadow) = match kind
-    {
-        ButtonKind::Secondary => (
-            if use_native {
-                with_alpha(gpui::white(), if is_dark { 0.04 } else { 0.25 })
-            } else if is_dark {
-                with_alpha(gpui::white(), 0.075)
-            } else {
-                with_alpha(gpui::white(), 0.65)
-            },
-            if use_native {
-                with_alpha(gpui::white(), if is_dark { 0.14 } else { 0.55 })
-            } else if is_dark {
-                with_alpha(gpui::white(), 0.15)
-            } else {
-                with_alpha(gpui::white(), 0.88)
-            },
-            theme.text,
-            theme.text,
-            with_alpha(
-                if is_dark {
-                    gpui::white()
-                } else {
-                    gpui::black()
-                },
-                if is_dark { 0.15 } else { 0.1 },
-            ),
-            with_alpha(
-                if is_dark {
-                    gpui::white()
-                } else {
-                    gpui::black()
-                },
-                if is_dark { 0.34 } else { 0.18 },
-            ),
-            1.0,
-            0.35,
-        ),
-        ButtonKind::Danger => (
-            if is_dark {
-                with_alpha(gpui::white(), 0.06)
-            } else {
-                with_alpha(gpui::white(), 0.6)
-            },
-            if is_dark {
-                with_alpha(gpui::white(), 0.13)
-            } else {
-                with_alpha(gpui::white(), 0.85)
-            },
-            theme.danger,
-            theme.danger,
-            with_alpha(
-                if is_dark {
-                    gpui::white()
-                } else {
-                    gpui::black()
-                },
-                if is_dark { 0.14 } else { 0.1 },
-            ),
-            with_alpha(theme.danger, 0.5),
-            0.85,
-            0.3,
-        ),
-        ButtonKind::Ghost => (
-            with_alpha(gpui::white(), 0.0),
-            with_alpha(gpui::white(), if is_dark { 0.1 } else { 0.65 }),
-            theme.text_muted,
-            theme.text,
-            with_alpha(gpui::white(), 0.0),
-            with_alpha(
-                if is_dark {
-                    gpui::white()
-                } else {
-                    gpui::black()
-                },
-                if is_dark { 0.22 } else { 0.12 },
-            ),
-            0.0,
-            0.0,
-        ),
+    let (ink, lit) = match kind {
+        ButtonKind::Secondary => (theme.text, theme.text),
+        ButtonKind::Danger => (theme.danger, theme.danger),
+        ButtonKind::Ghost => (theme.text_muted, theme.text),
     };
-
-    let pill_radius = px(17.);
-    let visual = track.animate(
+    let words = track.animate(
         div()
             .relative()
             .flex()
             .items_center()
-            .justify_center()
-            .gap(px(6.))
             .h_full()
             .px(px(16.))
-            .rounded_full()
-            .border_1()
             .text_size(px(13.))
             .font_weight(FontWeight::MEDIUM),
         230,
         ease_out_cubic,
         move |d, t| {
-            let tc = t.clamp(0.0, 1.0);
-            d.bg(mix_hsla(bg, hover_bg, tc))
-                .border_color(mix_hsla(border, hover_border, tc))
-                .text_color(mix_hsla(fg, hover_fg, tc))
-                .shadow(glass_shadow(is_dark, base_shadow, tc))
-                .when(liquid || tc > 0.01 || base_highlight > 0.0, |d| {
-                    d.child(liquid_highlights(pill_radius, is_dark, base_highlight, tc))
-                })
-                .child(div().relative().child(label.clone()))
+            d.text_color(mix_hsla(ink, lit, t.clamp(0., 1.)))
+                .child(label.clone())
         },
     );
-
     div()
         .id(id)
         .relative()
@@ -768,60 +557,14 @@ pub fn button(
         .active(|s| s.opacity(0.84))
         .on_hover(track.on_hover())
         .on_click(on_click)
-        .when(use_native, |d| {
-            d.child(glass_styled(glass_key, pill_radius, true, &glass_theme))
-        })
-        .child(visual)
+        .child(glass::knob(
+            px(17.),
+            kind == ButtonKind::Ghost,
+            Some(track.lift()),
+            theme,
+        ))
+        .child(words)
         .into_any_element()
-}
-
-/// iOS-style switch.
-pub fn toggle(
-    id: impl Into<ElementId>,
-    on: bool,
-    theme: &Theme,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> gpui::Stateful<Div> {
-    let track = if on {
-        theme.accent
-    } else {
-        theme.surface_active
-    };
-    let knob = if on || theme.is_dark {
-        gpui::white()
-    } else {
-        theme.control
-    };
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .w(px(38.))
-        .h(px(22.))
-        .p(px(2.))
-        .rounded_full()
-        .bg(track)
-        .border_1()
-        .border_color(if on { track } else { theme.border_strong })
-        .cursor_pointer()
-        .when(on, |d| d.justify_end())
-        .on_mouse_down(gpui::MouseButton::Left, |_, _, _| {
-            native::haptic(Haptic::LevelChange)
-        })
-        .child(
-            div()
-                .size(px(16.))
-                .rounded_full()
-                .bg(knob)
-                .shadow(vec![gpui::BoxShadow {
-                    color: with_alpha(gpui::black(), 0.25),
-                    offset: gpui::point(px(0.), px(1.)),
-                    blur_radius: px(2.),
-                    spread_radius: px(0.),
-                }]),
-        )
-        .on_click(on_click)
 }
 
 /// A rounded group of rows, Zeron's settings card.
@@ -899,50 +642,75 @@ pub fn section_label(theme: &Theme, text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
-/// `−  25 min  +`
-pub fn stepper(
-    id: impl Into<SharedString>,
-    value: impl Into<SharedString>,
+/// A section's label with something about it on the right.
+pub fn section_header(
     theme: &Theme,
-    on_dec: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    on_inc: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    text: impl Into<SharedString>,
+    about: impl IntoElement,
 ) -> Div {
-    let id: SharedString = id.into();
-    let side = |suffix: &str, glyph: Icon, handler: ClickHandler| {
-        let hover = theme.control_hover;
-        div()
-            .id(SharedString::from(format!("{id}-{suffix}")))
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(28.))
-            .rounded(radius::SM)
-            .text_color(theme.text_muted)
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover))
-            .child(icon_sized(glyph, px(14.), theme.text_muted))
-            .on_click(handler)
-    };
     div()
         .flex()
+        .flex_wrap()
         .items_center()
-        .gap(px(2.))
-        .p(px(2.))
-        .rounded(radius::MD)
-        .bg(theme.control)
-        .border_1()
-        .border_color(theme.border_strong)
-        .child(side("dec", Icon::Minus, Box::new(on_dec)))
+        .justify_between()
+        .gap_x(px(12.))
+        .child(section_label(theme, text))
         .child(
             div()
-                .min_w(px(64.))
-                .text_center()
-                .text_size(px(13.))
-                .font(crate::theme::tabular_font())
-                .text_color(theme.text)
-                .child(value.into()),
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(12.5))
+                .text_color(theme.text_muted)
+                .child(about),
         )
-        .child(side("inc", Icon::Plus, Box::new(on_inc)))
+}
+
+/// A headline number, with its digits large and its units small: `2 h 16 min`.
+pub fn figure(value: &str, size: f32, theme: &Theme) -> Div {
+    div()
+        .flex()
+        .items_baseline()
+        .gap(px(size * 0.15))
+        .whitespace_nowrap()
+        .children(value.split_whitespace().enumerate().map(|(ix, word)| {
+            let number = word.starts_with(|c: char| c.is_ascii_digit());
+            div()
+                .when(number && ix > 0, |d| d.ml(px(size * 0.12)))
+                .map(|d| {
+                    if number {
+                        d.text_size(px(size))
+                            .line_height(px(size * 1.15))
+                            .font(display_font())
+                            .text_color(theme.text)
+                    } else {
+                        d.text_size(px((size * 0.5).max(12.)))
+                            .text_color(theme.text_muted)
+                    }
+                })
+                .child(SharedString::from(word.to_string()))
+        }))
+}
+
+/// A [`figure`] that counts up from zero when it first shows.
+pub fn count_up(
+    id: impl Into<SharedString>,
+    value: f32,
+    size: f32,
+    theme: &Theme,
+    format: impl Fn(f32) -> String + 'static,
+) -> AnyElement {
+    if theme.reduce_motion {
+        return figure(&format(value), size, theme).into_any_element();
+    }
+    let theme = theme.clone();
+    div()
+        .with_animation(
+            id.into(),
+            Animation::new(Duration::from_millis(900)).with_easing(|t| 1. - (1. - t).powi(4)),
+            move |el, t| el.child(figure(&format(value * t), size, &theme)),
+        )
+        .into_any_element()
 }
 
 pub struct SegmentOption {
@@ -952,96 +720,72 @@ pub struct SegmentOption {
     pub on_click: ClickHandler,
 }
 
-/// Pill-shaped segmented control with fluid hover transitions.
+/// Pill-shaped segmented control; the highlight flows to the selected segment.
+/// `floating` ones are right in front of the water, not in a page that scrolls.
 pub fn segmented(
     id: impl Into<SharedString>,
+    floating: bool,
     theme: &Theme,
     window: &mut Window,
     cx: &mut App,
     options: Vec<SegmentOption>,
 ) -> Div {
     let id: SharedString = id.into();
-    let liquid = theme.liquid();
+    let highlight = pill(id.clone(), window, cx);
     let mut items = Vec::with_capacity(options.len());
     for (ix, opt) in options.into_iter().enumerate() {
         let seg_id = SharedString::from(format!("{id}-{ix}"));
         let track = hover_track(seg_id.clone(), theme.reduce_motion, window, cx);
         let selected = opt.selected;
         let is_dark = theme.is_dark;
-        let selected_bg = theme.selected_bg;
-        let hover_bg = with_alpha(gpui::white(), if is_dark { 0.09 } else { 0.55 });
+        let hover_bg = with_alpha(gpui::white(), if is_dark { 0.09 } else { 0.45 });
         let rest_bg = with_alpha(gpui::white(), 0.0);
         let text = theme.text;
         let muted = theme.text_muted;
-        let shadow = (!liquid).then(|| theme.card_shadow());
         let glyph = opt.icon;
         let label = opt.label;
-
-        let item = if selected {
+        let visual = track.animate(
             div()
-                .id(seg_id)
                 .relative()
                 .flex()
-                .flex_none()
                 .items_center()
                 .gap(px(6.))
-                .h(px(28.))
+                .h_full()
                 .px(px(14.))
                 .rounded_full()
                 .text_size(px(13.))
                 .font_weight(FontWeight::MEDIUM)
-                .whitespace_nowrap()
-                .cursor_pointer()
-                .bg(selected_bg)
-                .text_color(text)
-                .when_some(shadow, |d, s| d.shadow(s))
-                .child(liquid_highlights(px(14.), is_dark, 0.65, 0.0))
-                .when_some(glyph, |d, g| d.child(icon(g).size(px(14.)).text_color(text)))
-                .child(div().relative().child(label))
-                .on_click(opt.on_click)
-                .into_any_element()
-        } else {
-            let visual = track.animate(
-                div()
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .h_full()
-                    .px(px(14.))
-                    .rounded_full()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .whitespace_nowrap(),
-                210,
-                ease_out_cubic,
-                move |d, t| {
-                    let tc = t.clamp(0.0, 1.0);
-                    let fg = mix_hsla(muted, text, tc);
-                    d.bg(mix_hsla(rest_bg, hover_bg, tc))
-                        .text_color(fg)
-                        .when(tc > 0.01, |d| {
-                            d.child(liquid_highlights(px(14.), is_dark, 0.0, tc * 0.7))
-                        })
-                        .when_some(glyph, |d, g| d.child(icon(g).size(px(14.)).text_color(fg)))
-                        .child(div().relative().child(label.clone()))
-                },
-            );
+                .whitespace_nowrap(),
+            210,
+            ease_out_cubic,
+            move |d, t| {
+                let tc = if selected { 1.0 } else { t.clamp(0.0, 1.0) };
+                let fg = mix_hsla(muted, text, tc);
+                d.when(!selected, |d| d.bg(mix_hsla(rest_bg, hover_bg, tc)))
+                    .text_color(fg)
+                    .when_some(glyph, |d, g| d.child(icon(g).size(px(14.)).text_color(fg)))
+                    .child(div().relative().child(label.clone()))
+            },
+        );
+        items.push(
             div()
                 .id(seg_id)
+                .relative()
                 .flex_none()
                 .h(px(28.))
                 .rounded_full()
                 .cursor_pointer()
                 .on_hover(track.on_hover())
-                .on_mouse_down(gpui::MouseButton::Left, |_, _, _| {
-                    native::haptic(Haptic::Alignment)
+                .when(!selected, |d| {
+                    d.on_mouse_down(gpui::MouseButton::Left, |_, _, _| {
+                        native::haptic(Haptic::Alignment)
+                    })
                 })
                 .on_click(opt.on_click)
+                .when(selected, |d| d.child(highlight.mark(ix)))
                 .child(visual)
-                .into_any_element()
-        };
-        items.push(item);
+                .into_any_element(),
+        );
     }
 
     div()
@@ -1051,205 +795,39 @@ pub fn segmented(
         .max_w_full()
         .items_center()
         .gap(px(2.))
-        .p(px(3.))
+        .p(px(4.))
         .rounded_full()
-        .map(|d| {
-            if liquid {
-                // 28px segments + 2×3px padding + 2×1px border.
-                d.border_1()
-                    .border_color(gpui::transparent_black())
-                    .child(glass_styled(format!("{id}-glass"), px(18.), true, theme))
-            } else {
-                d.bg(with_alpha(
-                    theme.surface,
-                    if theme.is_dark { 0.7 } else { 0.85 },
-                ))
-                .border_1()
-                .border_color(theme.border)
-            }
+        .child(if floating {
+            glass::pane(format!("{id}-glass"), px(18.), Cut::Panel, None, theme)
+        } else {
+            glass::sheet(format!("{id}-glass"), px(18.), theme)
         })
+        .child(highlight.highlight(px(14.), theme))
         .children(items)
 }
 
 pub fn keycap(theme: &Theme, key: impl Into<SharedString>) -> Div {
     div()
+        .relative()
         .flex()
         .items_center()
         .justify_center()
-        .min_w(px(24.))
-        .h(px(24.))
-        .px(px(6.))
-        .rounded(radius::SM)
-        .bg(theme.control)
-        .border_1()
-        .border_color(theme.border_strong)
+        .min_w(px(26.))
+        .h(px(26.))
+        .px(px(7.))
         .text_size(px(12.))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(theme.text_muted)
-        .child(key.into())
+        .text_color(theme.text)
+        .child(glass::knob(radius::MD, false, None, theme))
+        .child(div().relative().child(key.into()))
 }
 
 pub fn page_title(theme: &Theme, title: impl Into<SharedString>) -> Div {
     div()
-        .text_size(px(24.))
-        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(px(27.))
+        .font(display_font())
         .text_color(theme.text)
         .child(title.into())
-}
-
-#[derive(Default)]
-struct SliderDrag {
-    active: bool,
-    last: usize,
-}
-
-pub const SLIDER_WIDTH: f32 = 260.;
-const SLIDER_HEIGHT: f32 = 26.;
-const KNOB_WIDTH: f32 = 38.;
-
-/// A track with a dot per stop and a capsule knob, like macOS's effort
-/// slider. Dragging snaps to the stops with a trackpad tick at each one.
-#[allow(clippy::too_many_arguments)]
-pub fn slider(
-    id: impl Into<SharedString>,
-    stops: usize,
-    value: usize,
-    width: f32,
-    theme: &Theme,
-    window: &mut Window,
-    cx: &mut App,
-    on_change: impl Fn(usize, &mut App) + 'static,
-) -> AnyElement {
-    let id: SharedString = id.into();
-    let width = width.max(KNOB_WIDTH + 24.);
-    let stops = stops.max(2);
-    let value = value.min(stops - 1);
-    let state = window.use_keyed_state(ElementId::Name(format!("{id}-drag").into()), cx, |_, _| {
-        SliderDrag::default()
-    });
-    let on_change = Rc::new(on_change);
-
-    let pad = KNOB_WIDTH / 2.;
-    let span = width - KNOB_WIDTH;
-    let x_of = move |ix: usize| pad + span * ix as f32 / (stops - 1) as f32;
-    let (track, dot_off, dot_on) = if theme.is_dark {
-        (
-            with_alpha(gpui::white(), 0.08),
-            with_alpha(gpui::white(), 0.28),
-            with_alpha(theme.on_accent, 0.55),
-        )
-    } else {
-        (
-            with_alpha(gpui::black(), 0.07),
-            with_alpha(gpui::black(), 0.22),
-            with_alpha(theme.on_accent, 0.6),
-        )
-    };
-    let dot = 4.;
-    let knob_height = SLIDER_HEIGHT - 4.;
-
-    let interaction = canvas(
-        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-        move |bounds, hitbox, window, _| {
-            window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
-            let index_at = move |x: Pixels| {
-                let t = ((f32::from(x - bounds.left()) - pad) / span).clamp(0., 1.);
-                (t * (stops - 1) as f32).round() as usize
-            };
-            // Ticks and reports each stop crossed, once.
-            let step = {
-                let state = state.clone();
-                let on_change = on_change.clone();
-                move |ix: usize, cx: &mut App| {
-                    if state.read(cx).last != ix {
-                        state.update(cx, |s, _| s.last = ix);
-                        native::haptic(Haptic::LevelChange);
-                        on_change(ix, cx);
-                    }
-                }
-            };
-            {
-                let state = state.clone();
-                let step = step.clone();
-                window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Bubble
-                        && e.button == MouseButton::Left
-                        && hitbox.is_hovered(window)
-                    {
-                        state.update(cx, |s, _| {
-                            s.active = true;
-                            s.last = value;
-                        });
-                        step(index_at(e.position.x), cx);
-                    }
-                });
-            }
-            {
-                let state = state.clone();
-                window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Bubble
-                        && state.read(cx).active
-                        && e.pressed_button == Some(MouseButton::Left)
-                    {
-                        step(index_at(e.position.x), cx);
-                    }
-                });
-            }
-            window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
-                if phase == DispatchPhase::Bubble && state.read(cx).active {
-                    state.update(cx, |s, _| s.active = false);
-                }
-            });
-        },
-    )
-    .absolute()
-    .inset_0();
-
-    div()
-        .id(id)
-        .relative()
-        .flex_none()
-        .w(px(width))
-        .h(px(SLIDER_HEIGHT))
-        .rounded_full()
-        .bg(track)
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .top_0()
-                .bottom_0()
-                .w(px(x_of(value) + pad))
-                .rounded_full()
-                .bg(theme.accent),
-        )
-        .children((0..stops).filter(|&ix| ix != value).map(|ix| {
-            div()
-                .absolute()
-                .left(px(x_of(ix) - dot / 2.))
-                .top(px((SLIDER_HEIGHT - dot) / 2.))
-                .size(px(dot))
-                .rounded_full()
-                .bg(if ix < value { dot_on } else { dot_off })
-        }))
-        .child(
-            div()
-                .absolute()
-                .left(px(x_of(value) - pad))
-                .top(px(2.))
-                .w(px(KNOB_WIDTH))
-                .h(px(knob_height))
-                .rounded_full()
-                .bg(gpui::white())
-                .shadow(vec![gpui::BoxShadow {
-                    color: with_alpha(gpui::black(), 0.3),
-                    offset: gpui::point(px(0.), px(1.)),
-                    blur_radius: px(4.),
-                    spread_radius: px(0.),
-                }]),
-        )
-        .child(interaction)
-        .into_any_element()
 }
 
 #[cfg(test)]

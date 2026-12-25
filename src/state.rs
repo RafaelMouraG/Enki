@@ -2,6 +2,7 @@
 //! settings and the background services (media, tray, wallpaper).
 
 use std::{
+    path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -16,6 +17,7 @@ use gpui::{
 use crate::{
     media::{MediaCommand, MediaWatcher, NowPlaying},
     notify,
+    scene::{self, Clock, ClockState, Wall},
     settings::Settings,
     store::{
         now, ListenRecord, MusicWrapped, SessionItem, SessionRecord, Stats, Store,
@@ -82,7 +84,10 @@ struct ActiveListen {
     title: String,
     artist: String,
     player: String,
-    art_path: Option<String>,
+    /// Covers that came with the track and for how long, in milliseconds. The
+    /// player tells the name and the cover one after the other, so when the
+    /// song changes in between, this one's name comes with the next one's cover.
+    covers: Vec<(PathBuf, u64)>,
     started_at: i64,
     accumulated_ms: u64,
     focus_ms: u64,
@@ -101,11 +106,12 @@ impl ActiveListen {
         }
         let during_focus =
             self.focus_ms >= 10_000 || self.focus_ms.saturating_mul(2) >= self.accumulated_ms;
+        let cover = self.covers.into_iter().max_by_key(|(_, ms)| *ms);
         Some(ListenRecord {
             title: self.title,
             artist: self.artist,
             player: self.player,
-            art_path: self.art_path,
+            art_path: cover.map(|(path, _)| path.to_string_lossy().into_owned()),
             started_at: self.started_at,
             seconds: (self.accumulated_ms + 500) / 1000,
             during_focus,
@@ -150,7 +156,7 @@ impl ListenTracker {
                     title: np.title.trim().to_string(),
                     artist: np.artist.trim().to_string(),
                     player: np.player.clone(),
-                    art_path: np.art.as_ref().map(|p| p.to_string_lossy().into_owned()),
+                    covers: np.art.iter().map(|art| (art.clone(), 0)).collect(),
                     started_at: wall_now,
                     accumulated_ms: 0,
                     focus_ms: 0,
@@ -162,7 +168,11 @@ impl ListenTracker {
 
         if let Some(active) = self.active.as_mut() {
             if let Some(art) = &np.art {
-                active.art_path = Some(art.to_string_lossy().into_owned());
+                let heard = if np.playing { dt_ms } else { 0 };
+                match active.covers.iter_mut().find(|(path, _)| path == art) {
+                    Some((_, ms)) => *ms += heard,
+                    None => active.covers.push((art.clone(), heard)),
+                }
             }
             if np.playing {
                 active.accumulated_ms = active.accumulated_ms.saturating_add(dt_ms);
@@ -185,6 +195,14 @@ impl ListenTracker {
     }
 }
 
+/// An album cover, its main color and how light it is (average luminance).
+#[derive(Clone, Debug)]
+pub struct Cover {
+    pub path: PathBuf,
+    pub tint: Rgba,
+    pub light: f32,
+}
+
 pub struct Enki {
     pub settings: Settings,
     pub timer: Timer,
@@ -195,11 +213,12 @@ pub struct Enki {
     pub wrapped_period: WrappedPeriod,
     pub wrapped_focus_only: bool,
     pub wrapped: MusicWrapped,
+    /// The cover on the poster of the Wrapped page.
+    pub cover: Option<Cover>,
+    cover_job: Option<Task<()>>,
     /// The local day `stats` was computed for, to refresh "today" after midnight.
     stats_day: NaiveDate,
     pub current_task: Option<String>,
-    /// Free-text intention for the focus session, saved with each focus record.
-    pub intention: String,
     pub page: Page,
     pub wallpaper: Option<Wallpaper>,
     /// Current decoded frame for GPUI-rendered video wallpapers (Linux / fallback).
@@ -207,6 +226,11 @@ pub struct Enki {
     pub now_playing: Option<NowPlaying>,
     pub system_dark: bool,
     pub error: Option<String>,
+    /// Phases that ran to their end since the app opened; windows compare it to
+    /// celebrate once.
+    pub finished_phases: u32,
+    /// The time left as the windows last showed it.
+    shown_clock: String,
     /// Wall-clock start of the phase currently on the clock, for the history.
     phase_started_at: Option<i64>,
     media: MediaWatcher,
@@ -260,15 +284,18 @@ impl Enki {
             wrapped_period: WrappedPeriod::Month,
             wrapped_focus_only: true,
             wrapped: MusicWrapped::default(),
+            cover: None,
+            cover_job: None,
             stats_day: Local::now().date_naive(),
             current_task: None,
-            intention: String::new(),
             page: Page::Timer,
             wallpaper: None,
             video_frame: None,
             now_playing: None,
             system_dark: is_dark(cx.window_appearance()),
             error,
+            finished_phases: 0,
+            shown_clock: String::new(),
             phase_started_at: None,
             media,
             listen_tracker: ListenTracker::default(),
@@ -297,7 +324,8 @@ impl Enki {
             .wallpaper
             .as_ref()
             .is_some_and(Wallpaper::is_native_video);
-        Theme::build(&self.settings, self.system_dark, tint, has_native_video)
+        let scene = self.settings.water && scene::usable();
+        Theme::build(&self.settings, self.system_dark, tint, has_native_video, scene)
     }
 
     pub fn apply_theme(&self, cx: &mut App) {
@@ -470,6 +498,61 @@ impl Enki {
         }));
     }
 
+    // ---- Water scene -------------------------------------------------------
+
+    /// The timer as the scene sees it.
+    pub fn scene_clock(&self, now: Instant) -> Clock {
+        let timer = &self.timer;
+        let remaining = timer.remaining(now);
+        Clock {
+            rest: timer.phase().is_break(),
+            state: if timer.is_running() {
+                ClockState::Running
+            } else if timer.is_paused() {
+                ClockState::Paused
+            } else {
+                ClockState::Idle
+            },
+            remaining,
+            ends_at: timer.is_running().then(|| now + remaining),
+            total: timer.total(),
+            focus_total: timer.durations().focus,
+        }
+    }
+
+    /// The background image, as the scene can use it.
+    pub fn scene_wall(&self) -> Wall {
+        let Some(wallpaper) = &self.wallpaper else {
+            return Wall::Plain;
+        };
+        match &wallpaper.content {
+            WallpaperContent::Static => Wall::File(wallpaper.preview.clone()),
+            WallpaperContent::Animated(image) => Wall::Frames(image.clone()),
+            _ if wallpaper.is_native_video() && scene::has_own_layer() => Wall::SeeThrough,
+            WallpaperContent::Video { .. } => match &self.video_frame {
+                Some(frame) => Wall::Frames(frame.clone()),
+                None => Wall::File(wallpaper.preview.clone()),
+            },
+        }
+    }
+
+    /// Changes the focus length while the user drags the water level. Not saved
+    /// until [`Self::keep_focus_minutes`].
+    pub fn try_focus_minutes(&mut self, minutes: u32, cx: &mut Context<Self>) {
+        if self.settings.focus_minutes != minutes {
+            self.settings.focus_minutes = minutes;
+            self.timer.set_durations(self.settings.durations());
+            cx.notify();
+        }
+    }
+
+    pub fn keep_focus_minutes(&mut self, cx: &mut Context<Self>) {
+        if let Err(err) = self.settings.save() {
+            self.error = Some(format!("Não foi possível salvar as configurações: {err:#}"));
+        }
+        cx.notify();
+    }
+
     // ---- Timer -------------------------------------------------------------
 
     pub fn toggle_timer(&mut self, cx: &mut Context<Self>) {
@@ -546,6 +629,7 @@ impl Enki {
             }
         }) {
             self.record(finished);
+            self.finished_phases += 1;
             self.phase_started_at = self.timer.is_running().then(crate::store::now);
             if finished.phase == Phase::Focus && self.timer.phase().is_break() {
                 self.pause_media_for_break(cx);
@@ -558,11 +642,17 @@ impl Enki {
             self.announce(finished);
             cx.notify();
         } else if self.timer.is_running() {
-            cx.notify();
+            // Nothing on screen changes between seconds.
+            let clock = format_clock(self.timer.remaining(now));
+            if clock != self.shown_clock {
+                self.shown_clock = clock;
+                cx.notify();
+            }
         }
 
         if Local::now().date_naive() != self.stats_day {
             self.reload_stats();
+            self.sync_cover(cx);
             cx.notify();
         }
 
@@ -581,6 +671,7 @@ impl Enki {
                 crate::store::now(),
             ) {
                 self.save_listen(listen);
+                self.sync_cover(cx);
                 cx.notify();
             }
         }
@@ -617,10 +708,6 @@ impl Enki {
             seconds: finished.elapsed.as_secs(),
             completed: finished.completed,
             task_id: self.current_task.clone(),
-            intention: (finished.phase == Phase::Focus)
-                .then(|| self.intention.trim())
-                .filter(|text| !text.is_empty())
-                .map(str::to_string),
         };
         if let Some(store) = &self.store {
             if let Err(err) = store.record_session(&record) {
@@ -705,6 +792,37 @@ impl Enki {
         }
     }
 
+    /// Reads the cover on the poster and its main color, for the Wrapped page
+    /// to take on while it's open.
+    fn sync_cover(&mut self, cx: &mut Context<Self>) {
+        if self.page != Page::Wrapped {
+            return;
+        }
+        let art = self.wrapped.cover().map(PathBuf::from);
+        self.cover_job = None;
+        if self.cover.as_ref().map(|cover| &cover.path) == art.as_ref() {
+            return;
+        }
+        let Some(path) = art else {
+            self.cover = None;
+            return;
+        };
+        let read = cx.background_executor().spawn(async move {
+            let picture = wallpaper::open_image(&path).ok()?;
+            let tint = wallpaper::dominant_color(&picture);
+            let light = wallpaper::mean_luminance(&picture);
+            Some(Cover { path, tint, light })
+        });
+        self.cover_job = Some(cx.spawn(async move |this, cx| {
+            let cover = read.await;
+            this.update(cx, |this, cx| {
+                this.cover = cover;
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
     fn save_listen(&mut self, listen: ListenRecord) {
         if let Some(store) = &self.store {
             if let Err(err) = store.record_listen(&listen) {
@@ -725,6 +843,7 @@ impl Enki {
         if self.wrapped_period != period {
             self.wrapped_period = period;
             self.reload_wrapped();
+            self.sync_cover(cx);
             cx.notify();
         }
     }
@@ -733,6 +852,7 @@ impl Enki {
         if self.wrapped_focus_only != focus_only {
             self.wrapped_focus_only = focus_only;
             self.reload_wrapped();
+            self.sync_cover(cx);
             cx.notify();
         }
     }
@@ -745,6 +865,7 @@ impl Enki {
             }
         }
         self.reload_wrapped();
+        self.sync_cover(cx);
         cx.notify();
     }
 
@@ -828,13 +949,6 @@ impl Enki {
         self.with_store(cx, |s| s.move_task(id, delta));
     }
 
-    pub fn set_intention(&mut self, text: String, cx: &mut Context<Self>) {
-        if self.intention != text {
-            self.intention = text;
-            cx.notify();
-        }
-    }
-
     pub fn set_task_done(&mut self, id: &str, done: bool, cx: &mut Context<Self>) {
         self.with_store(cx, |s| s.set_task_done(id, done));
     }
@@ -894,6 +1008,7 @@ impl Enki {
             self.page = page;
             if page == Page::Wrapped {
                 self.reload_wrapped();
+                self.sync_cover(cx);
             }
             cx.notify();
         }
@@ -964,7 +1079,10 @@ impl Enki {
             } else {
                 Some(format_clock(t.remaining(Instant::now())))
             };
-            tray.update(label, t.is_running(), t.phase());
+            // Like in the window: focus drains it, a break fills it up again.
+            let progress = t.progress(Instant::now());
+            let level = if t.phase().is_break() { progress } else { 1. - progress };
+            tray.update(label, t.is_running(), t.phase(), level);
         }
     }
 }
@@ -976,19 +1094,8 @@ impl Enki {
         if std::env::var("ENKI_DEBUG_SYNC").is_ok() {
             self.settings.reduce_motion = true;
         }
-        let page = std::env::var("ENKI_DEBUG_PAGE").unwrap_or_default();
-        let (page, sub) = page.split_once(':').unwrap_or((page.as_str(), ""));
-        let section = SettingsSection::ALL
-            .into_iter()
-            .find(|s| s.label().eq_ignore_ascii_case(sub))
-            .unwrap_or(SettingsSection::General);
-        self.page = match page {
-            "tasks" => Page::Tasks,
-            "stats" => Page::Stats,
-            "wrapped" => Page::Wrapped,
-            "settings" => Page::Settings(section),
-            _ => Page::Timer,
-        };
+        self.page =
+            crate::debug::parse_page(&std::env::var("ENKI_DEBUG_PAGE").unwrap_or_default());
         if let Ok(task) = std::env::var("ENKI_DEBUG_TASK") {
             self.current_task = self
                 .tasks
@@ -1001,6 +1108,16 @@ impl Enki {
             self.timer
                 .start(Instant::now() - Duration::from_secs(9 * 60 + 23));
         }
+    }
+
+    /// Runs the current phase as if it had started `seconds` earlier.
+    pub fn debug_fast_forward(&mut self, seconds: u64, cx: &mut Context<Self>) {
+        let elapsed = self.timer.elapsed(Instant::now()).as_secs() + seconds;
+        self.timer.reset();
+        self.phase_started_at = Some(now() - elapsed as i64);
+        self.timer
+            .start(Instant::now() - Duration::from_secs(elapsed));
+        cx.notify();
     }
 }
 
@@ -1141,5 +1258,37 @@ mod tests {
             .expect("long pause flushes");
         assert_eq!(rec.seconds, 25);
         assert!(!rec.during_focus);
+    }
+
+    #[test]
+    fn a_listen_keeps_its_own_cover_while_the_song_changes() {
+        let mut tracker = ListenTracker::default();
+        let t0 = Instant::now();
+        let creep = |art: Option<&str>| NowPlaying {
+            art: art.map(PathBuf::from),
+            ..playing("Creep", "Stone Temple Pilots", true)
+        };
+        let mut seconds = 0;
+        let mut observe = |np: &NowPlaying, times: usize| {
+            for _ in 0..times {
+                let at = t0 + Duration::from_secs(seconds);
+                assert!(tracker.observe(Some(np), true, at, 1000).is_none());
+                seconds += 1;
+            }
+        };
+        // Still the cover of the song before, then no cover while it
+        // downloads, then its own.
+        observe(&creep(Some("/art/before.jpg")), 2);
+        observe(&creep(None), 3);
+        observe(&creep(Some("/art/core.jpg")), 30);
+        // Its name with the cover of the next song.
+        observe(&creep(Some("/art/grace.jpg")), 2);
+
+        let next = playing("Dream Brother", "Jeff Buckley", true);
+        let rec = tracker
+            .observe(Some(&next), true, t0 + Duration::from_secs(seconds), 1040)
+            .expect("the next song ends this one");
+        assert_eq!(rec.title, "Creep");
+        assert_eq!(rec.art_path.as_deref(), Some("/art/core.jpg"));
     }
 }

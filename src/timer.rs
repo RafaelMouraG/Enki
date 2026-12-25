@@ -141,6 +141,15 @@ impl Timer {
         self.durations.long_break_every.max(1)
     }
 
+    /// Focus sessions between the last finished one and the next long break.
+    pub fn until_long_break(&self) -> u32 {
+        let every = self.cycle_length();
+        match self.phase {
+            Phase::Focus => every - self.focus_in_set % every,
+            _ => every.saturating_sub(self.focus_in_set),
+        }
+    }
+
     pub fn total(&self) -> Duration {
         self.durations.of(self.phase).saturating_add(self.extra)
     }

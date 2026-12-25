@@ -3,10 +3,11 @@
 //! and hardware-accelerated looping video via AVFoundation).
 //!
 //! Glass works by stacking native views *under* GPUI's (transparent) Metal
-//! view: a backdrop (window color, wallpaper, dim) at the bottom, then one
-//! `NSGlassEffectView` per glass surface, positioned every frame from the
-//! bounds GPUI laid out. GPUI keeps drawing all the content on top.
-//! Elsewhere these calls are no-ops and the UI falls back to drawn glass.
+//! view: a backdrop (window color, wallpaper, dim) at the bottom, then the
+//! layer the water scene draws into, then one `NSGlassEffectView` per glass
+//! surface, positioned every frame from the bounds GPUI laid out. GPUI keeps
+//! drawing all the content on top. Elsewhere these calls are no-ops and the UI
+//! falls back to drawn glass.
 
 use std::{path::Path, sync::Arc};
 
@@ -22,8 +23,21 @@ pub enum Haptic {
     LevelChange,
 }
 
+/// Synthetic pointer input for debug scripts.
+#[cfg(debug_assertions)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pointer {
+    Move,
+    Down,
+    Drag,
+    Up,
+    /// Out of the window.
+    Leave,
+}
+
 /// Media displayed in the native backdrop layer beneath GPUI.
 #[derive(Clone, Debug)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub enum BackdropMedia<'a> {
     Image(&'a Path),
     Animated(Arc<RenderImage>),
@@ -32,11 +46,28 @@ pub enum BackdropMedia<'a> {
 
 /// What sits under the glass views (or directly under GPUI for native video).
 #[derive(Clone, Debug)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub struct Backdrop<'a> {
     pub color: Hsla,
     pub media: Option<BackdropMedia<'a>>,
     /// Drawn over the wallpaper; alpha is the amount.
     pub dim: Hsla,
+    /// Adds a layer for the water scene, with this corner radius.
+    pub scene: Option<Pixels>,
+    /// A sheet of glass under the scene, showing what's behind the window.
+    pub pane: Option<GlassStyle>,
+}
+
+/// A `CAMetalLayer` for another thread to draw into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub struct SceneLayer(usize);
+
+impl SceneLayer {
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn as_ptr(self) -> *mut std::ffi::c_void {
+        self.0 as *mut _
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -61,13 +92,58 @@ mod fallback {
         false
     }
 
+    pub fn with_correct_blending<R>(open_window: impl FnOnce() -> R) -> R {
+        open_window()
+    }
+
+    pub fn underlines_erase() -> bool {
+        false
+    }
+
     pub fn glass_begin(_: &Window, _: bool, _: Option<Backdrop>) {}
 
     pub fn glass_place(_: &Window, _: SharedString, _: Bounds<Pixels>, _: &GlassStyle) {}
 
+    pub fn glass_fade(_: &Window, _: f32) {}
+
     pub fn glass_end(_: &Window) {}
 
     pub fn glass_cleanup(_: &Window) {}
+
+    pub fn layer_visible(_: SceneLayer) -> bool {
+        true
+    }
+
+    pub fn scene_layer(_: &Window) -> Option<SceneLayer> {
+        None
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn window_number(_: &Window) -> Option<u32> {
+        None
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn capture_window(_: u32, _: bool) -> Option<image::RgbaImage> {
+        None
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn park_window(_: &Window) {}
+
+    #[cfg(debug_assertions)]
+    pub fn pretend_seen() {}
+
+    #[cfg(debug_assertions)]
+    pub fn draw_unseen(_: usize) {}
+
+    #[cfg(debug_assertions)]
+    pub fn pointer_target(_: &Window) -> Option<usize> {
+        None
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn send_pointer(_: usize, _: Pointer, _: gpui::Point<Pixels>) {}
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -82,7 +158,7 @@ mod mac {
     use objc::{
         class, msg_send,
         rc::autoreleasepool,
-        runtime::{Class, Object, BOOL, NO, YES},
+        runtime::{self, Class, Object, Sel, BOOL, NO, YES},
         sel, sel_impl,
     };
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -91,7 +167,10 @@ mod mac {
         collections::{HashMap, HashSet},
         ffi::{c_void, CString},
         path::PathBuf,
-        sync::OnceLock,
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Once, OnceLock,
+        },
         time::{Duration, Instant},
     };
 
@@ -252,6 +331,105 @@ mod mac {
         glass_class().is_some()
     }
 
+    /// Set once underlines erase what's under them, see below.
+    static ERASES: AtomicBool = AtomicBool::new(false);
+
+    /// Whether `Window::paint_underline` takes away what was painted before it
+    /// instead of adding to it.
+    pub fn underlines_erase() -> bool {
+        ERASES.load(Ordering::Relaxed)
+    }
+
+    /// Changes how GPUI 0.2.2 blends what it draws on macOS, on its way to Metal
+    /// while a window's pipelines are built. Only on this thread and only during
+    /// `open_window`; other users of Metal in the process aren't affected.
+    ///
+    /// It adds up the alpha of everything instead of blending it. In a see-through
+    /// window, translucent layers on top of each other come out too opaque, which
+    /// greys them: light glass looks dirty. That's one wrong blend factor.
+    ///
+    /// Underlines turn into an eraser: glass in front of the interface needs a hole
+    /// in it, for the scene below to show the glass. Nothing else can make one, and
+    /// there are no other underlines.
+    pub fn with_correct_blending<R>(open_window: impl FnOnce() -> R) -> R {
+        thread_local! {
+            static CORRECTING: Cell<bool> = const { Cell::new(false) };
+            static ERASER: Cell<bool> = const { Cell::new(false) };
+        }
+        type SetFactor = extern "C" fn(&Object, Sel, usize);
+        type SetLabel = extern "C" fn(&Object, Sel, Id);
+        static FACTOR: OnceLock<SetFactor> = OnceLock::new();
+        static LABEL: OnceLock<SetLabel> = OnceLock::new();
+        static INSTALLED: Once = Once::new();
+
+        const ZERO: usize = 0;
+        const ONE: usize = 1;
+        const ONE_MINUS_SOURCE_ALPHA: usize = 5;
+
+        extern "C" fn set_label(this: &Object, selector: Sel, label: Id) {
+            if CORRECTING.get() && !label.is_null() {
+                let same: BOOL = unsafe { msg_send![label, isEqualToString: nsstring("underlines")] };
+                ERASER.set(same == YES);
+            }
+            if let Some(original) = LABEL.get() {
+                original(this, selector, label);
+            }
+        }
+
+        // The last one GPUI sets.
+        extern "C" fn set_factor(this: &Object, selector: Sel, factor: usize) {
+            let factor = match factor {
+                ONE if CORRECTING.get() => ONE_MINUS_SOURCE_ALPHA,
+                factor => factor,
+            };
+            if let Some(original) = FACTOR.get() {
+                original(this, selector, factor);
+            }
+            if CORRECTING.get() && ERASER.take() {
+                unsafe {
+                    let _: () = msg_send![this, setSourceRGBBlendFactor: ZERO];
+                    let _: () = msg_send![this, setSourceAlphaBlendFactor: ZERO];
+                }
+                ERASES.store(true, Ordering::Relaxed);
+            }
+        }
+
+        /// Puts `new` in the place of a method and returns what was there.
+        unsafe fn replace(object: Id, selector: Sel, new: runtime::Imp) -> Option<runtime::Imp> {
+            if object.is_null() {
+                return None;
+            }
+            // The class behind the public one is private; the instance knows it.
+            let method = runtime::class_getInstanceMethod(runtime::object_getClass(object), selector);
+            if method.is_null() {
+                return None;
+            }
+            Some(runtime::method_setImplementation(method.cast_mut(), new))
+        }
+
+        INSTALLED.call_once(|| unsafe {
+            let Some(class) = Class::get("MTLRenderPipelineDescriptor") else {
+                return;
+            };
+            let pipeline: Id = msg_send![class, new];
+            let attachments: Id = msg_send![pipeline, colorAttachments];
+            let attachment: Id = msg_send![attachments, objectAtIndexedSubscript: 0usize];
+            let new = std::mem::transmute::<SetFactor, runtime::Imp>(set_factor);
+            if let Some(old) = replace(attachment, sel!(setDestinationAlphaBlendFactor:), new) {
+                FACTOR.set(std::mem::transmute::<runtime::Imp, SetFactor>(old)).ok();
+            }
+            let new = std::mem::transmute::<SetLabel, runtime::Imp>(set_label);
+            if let Some(old) = replace(pipeline, sel!(setLabel:), new) {
+                LABEL.set(std::mem::transmute::<runtime::Imp, SetLabel>(old)).ok();
+            }
+            let _: () = msg_send![pipeline, release];
+        });
+        CORRECTING.set(true);
+        let result = open_window();
+        CORRECTING.set(false);
+        result
+    }
+
     /// Extracts frame 0 from an AVFoundation-supported video (MP4/MOV/M4V)
     /// without invoking external tools. Safe to call from a background thread.
     pub fn extract_video_frame(path: &Path) -> Option<DynamicImage> {
@@ -347,6 +525,212 @@ mod mac {
         })
     }
 
+    /// Copies a `CGImage` into RGB, tolerating any source pixel format.
+    #[cfg(debug_assertions)]
+    unsafe fn rgba_from_cgimage(cg_image: *const c_void) -> Option<image::RgbaImage> {
+        let (w, h) = (CGImageGetWidth(cg_image), CGImageGetHeight(cg_image));
+        let space = CGColorSpaceCreateDeviceRGB();
+        let mut pixels = vec![0u8; w * h * 4];
+        // kCGImageAlphaPremultipliedLast
+        let ctx = CGBitmapContextCreate(
+            pixels.as_mut_ptr() as *mut c_void,
+            w,
+            h,
+            8,
+            w * 4,
+            space,
+            1,
+        );
+        CGColorSpaceRelease(space);
+        if ctx.is_null() {
+            return None;
+        }
+        let rect = CGRect {
+            x: 0.,
+            y: 0.,
+            w: w as f64,
+            h: h as f64,
+        };
+        CGContextDrawImage(ctx, rect, cg_image);
+        CGContextRelease(ctx);
+        image::RgbaImage::from_raw(w as u32, h as u32, pixels)
+    }
+
+    /// What the window server calls this window.
+    #[cfg(debug_assertions)]
+    pub fn window_number(window: &Window) -> Option<u32> {
+        let gpui = gpui_view(window)?;
+        let number: isize = unsafe {
+            let ns_window: Id = msg_send![gpui, window];
+            msg_send![ns_window, windowNumber]
+        };
+        u32::try_from(number).ok()
+    }
+
+    /// Screenshot of one window alone, glass included, on any thread. An app may
+    /// read its own windows without the Screen Recording permission.
+    #[cfg(debug_assertions)]
+    pub fn capture_window(number: u32, retina: bool) -> Option<image::RgbaImage> {
+        extern "C" {
+            fn dlsym(handle: *mut c_void, symbol: *const std::ffi::c_char) -> *mut c_void;
+        }
+        type CreateImage = unsafe extern "C" fn(CGRect, u32, u32, u32) -> *const c_void;
+        const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
+        // "Bounds ignore framing" (no shadow), and perhaps "nominal resolution".
+        let options = if retina { 1 } else { 1 | 1 << 4 };
+        unsafe {
+            // Marked unavailable in recent SDKs, so it's looked up by name.
+            let symbol = dlsym(RTLD_DEFAULT, c"CGWindowListCreateImage".as_ptr());
+            if symbol.is_null() {
+                return None;
+            }
+            let create: CreateImage = std::mem::transmute(symbol);
+            // CGRectNull, for the window's own bounds.
+            let null = CGRect {
+                x: f64::INFINITY,
+                y: f64::INFINITY,
+                w: 0.,
+                h: 0.,
+            };
+            const INCLUDING_WINDOW: u32 = 1 << 3;
+            let cg = create(null, INCLUDING_WINDOW, number, options);
+            if cg.is_null() {
+                return None;
+            }
+            let image = rgba_from_cgimage(cg);
+            CGImageRelease(cg);
+            image
+        }
+    }
+
+    /// Slides the window almost off the right edge, so scripts can run without
+    /// covering what the user is doing.
+    #[cfg(debug_assertions)]
+    pub fn park_window(window: &Window) {
+        let Some(gpui) = gpui_view(window) else {
+            return;
+        };
+        unsafe {
+            let ns_window: Id = msg_send![gpui, window];
+            let screen: Id = msg_send![class!(NSScreen), mainScreen];
+            let frame: CGRect = msg_send![ns_window, frame];
+            let area: CGRect = msg_send![screen, frame];
+            let to = CGRect {
+                x: area.x + area.w - 2.,
+                ..frame
+            };
+            // Nothing may cover the sliver left on screen, in any space, or macOS
+            // stops drawing the window: floating, all spaces, over full screen
+            // (which only accessory apps may do).
+            let app: Id = msg_send![class!(NSApplication), sharedApplication];
+            let _: BOOL = msg_send![app, setActivationPolicy: 1isize];
+            let _: () = msg_send![ns_window, setLevel: 3isize];
+            let _: () = msg_send![ns_window, setCollectionBehavior: 1usize | (1 << 8)];
+            let _: () = msg_send![ns_window, setFrame: to display: YES];
+            let _: () = msg_send![ns_window, orderFrontRegardless];
+        }
+    }
+
+    /// Whether any part of the view's window is on screen.
+    unsafe fn on_screen(gpui: Id) -> bool {
+        let ns_window: Id = msg_send![gpui, window];
+        let state: usize = msg_send![ns_window, occlusionState];
+        state & NS_WINDOW_OCCLUSION_VISIBLE != 0
+    }
+
+    /// Makes the app believe its windows are on screen, so that scripts also work
+    /// while they're covered or the screen is locked.
+    #[cfg(debug_assertions)]
+    pub fn pretend_seen() {
+        type Getter = extern "C" fn(&Object, Sel) -> usize;
+        extern "C" fn seen(_: &Object, _: Sel) -> usize {
+            NS_WINDOW_OCCLUSION_VISIBLE
+        }
+        if let Some(class) = Class::get("GPUIWindow") {
+            let types = CString::new("Q@:").unwrap_or_default();
+            unsafe {
+                let method = std::mem::transmute::<Getter, runtime::Imp>(seen);
+                let class = class as *const Class as *mut Class;
+                runtime::class_addMethod(class, sel!(occlusionState), method, types.as_ptr());
+            }
+        }
+    }
+
+    /// Draws a frame, which macOS doesn't ask for when nobody can see the window.
+    /// `target` is from [`pointer_target`] and nothing may be borrowing the window.
+    #[cfg(debug_assertions)]
+    pub fn draw_unseen(target: usize) {
+        let view = target as Id;
+        unsafe {
+            let window: Id = msg_send![view, window];
+            if window.is_null() {
+                return;
+            }
+            let state: usize = msg_send![super(window, class!(NSWindow)), occlusionState];
+            if state & NS_WINDOW_OCCLUSION_VISIBLE == 0 {
+                let layer: Id = msg_send![view, layer];
+                let _: () = msg_send![view, displayLayer: layer];
+            }
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn pointer_target(window: &Window) -> Option<usize> {
+        gpui_view(window).map(|view| view as usize)
+    }
+
+    /// Calls the view's own mouse handlers with a made-up `NSEvent`.
+    #[cfg(debug_assertions)]
+    pub fn send_pointer(target: usize, kind: Pointer, at: gpui::Point<Pixels>) {
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct CGPoint {
+            x: f64,
+            y: f64,
+        }
+        unsafe impl objc::Encode for CGPoint {
+            fn encode() -> objc::Encoding {
+                unsafe { objc::Encoding::from_str("{CGPoint=dd}") }
+            }
+        }
+        let view = target as Id;
+        let event_type: usize = match kind {
+            Pointer::Down => 1,
+            Pointer::Up => 2,
+            Pointer::Move => 5,
+            Pointer::Drag => 6,
+            Pointer::Leave => 9,
+        };
+        unsafe {
+            let window: Id = msg_send![view, window];
+            let number: isize = msg_send![window, windowNumber];
+            let location = CGPoint {
+                x: f32::from(at.x) as f64,
+                y: bounds_of(view).h - f32::from(at.y) as f64,
+            };
+            let info: Id = msg_send![class!(NSProcessInfo), processInfo];
+            let uptime: f64 = msg_send![info, systemUptime];
+            let event: Id = if kind == Pointer::Leave {
+                msg_send![class!(NSEvent), enterExitEventWithType: event_type
+                    location: location modifierFlags: 0usize timestamp: uptime
+                    windowNumber: number context: NIL eventNumber: 0isize
+                    trackingNumber: 0isize userData: NIL]
+            } else {
+                msg_send![class!(NSEvent), mouseEventWithType: event_type
+                    location: location modifierFlags: 0usize timestamp: uptime
+                    windowNumber: number context: NIL eventNumber: 0isize clickCount: 1isize
+                    pressure: 1.0f32]
+            };
+            let _: () = match kind {
+                Pointer::Down => msg_send![view, mouseDown: event],
+                Pointer::Up => msg_send![view, mouseUp: event],
+                Pointer::Move => msg_send![view, mouseMoved: event],
+                Pointer::Drag => msg_send![view, mouseDragged: event],
+                Pointer::Leave => msg_send![view, mouseExited: event],
+            };
+        }
+    }
+
     #[derive(Clone, Debug, PartialEq, Eq)]
     enum MediaKey {
         Image(PathBuf),
@@ -372,10 +756,17 @@ mod mac {
         blur_sigma: f32,
     }
 
+    struct SceneView {
+        view: Id,
+        layer: Id,
+        scale: f32,
+    }
+
     struct Surface {
         view: Id,
         frame: CGRect,
         style: GlassStyle,
+        alpha: f32,
         hidden: bool,
     }
 
@@ -386,11 +777,15 @@ mod mac {
         animated: Option<AnimatedBackdrop>,
         video: Option<VideoBackdrop>,
         dim_view: Option<Id>,
+        pane: Option<(Id, GlassStyle)>,
+        scene: Option<SceneView>,
         color: Option<Hsla>,
         dim: Option<Hsla>,
         media_key: Option<MediaKey>,
         surfaces: HashMap<SharedString, Surface>,
         seen: HashSet<SharedString>,
+        /// Opacity of the surfaces placed from here on.
+        fade: f32,
     }
 
     impl Default for Host {
@@ -402,11 +797,14 @@ mod mac {
                 animated: None,
                 video: None,
                 dim_view: None,
+                pane: None,
+                scene: None,
                 color: None,
                 dim: None,
                 media_key: None,
                 surfaces: HashMap::new(),
                 seen: HashSet::new(),
+                fade: 1.,
             }
         }
     }
@@ -633,17 +1031,22 @@ mod mac {
                 ..Host::default()
             });
             host.seen.clear();
+            host.fade = 1.;
             if !glass_active && !host.surfaces.is_empty() {
                 for surface in host.surfaces.drain().map(|(_, s)| s) {
                     unsafe { remove(surface.view) };
                 }
             }
             let media_changed = if let Some(backdrop) = backdrop {
-                unsafe { sync_backdrop(host, gpui, &backdrop) }
+                unsafe { sync_backdrop(host, gpui, &backdrop, window.scale_factor()) }
             } else {
                 let had_anim = host.animated.is_some();
                 unsafe {
                     teardown_media(host);
+                    teardown_scene(host);
+                    if let Some((view, _)) = host.pane.take() {
+                        remove(view);
+                    }
                     if let Some(view) = host.color_view.take() {
                         remove(view);
                     }
@@ -655,8 +1058,78 @@ mod mac {
         });
     }
 
+    unsafe fn teardown_scene(host: &mut Host) {
+        if let Some(scene) = host.scene.take() {
+            // Whoever draws into the layer holds on to it for as long as needed.
+            remove(scene.view);
+            let _: () = msg_send![scene.layer, release];
+        }
+    }
+
+    unsafe fn install_scene(gpui: Id, corner: Pixels) -> SceneView {
+        let parent: Id = msg_send![gpui, superview];
+        let frame = bounds_of(parent);
+        let layer: Id = msg_send![class!(CAMetalLayer), layer];
+        let _: Id = msg_send![layer, retain];
+        let _: () = msg_send![layer, setFrame: frame];
+        // While resizing, the last frame stays put instead of stretching.
+        let _: () = msg_send![layer, setContentsGravity: nsstring("topLeft")];
+        // Follow the view at once; layers animate these by default.
+        let null: Id = msg_send![class!(NSNull), null];
+        let actions: Id = msg_send![class!(NSMutableDictionary), dictionary];
+        for key in ["bounds", "position", "contents", "contentsScale"] {
+            let _: () = msg_send![actions, setObject: null forKey: nsstring(key)];
+        }
+        let _: () = msg_send![layer, setActions: actions];
+        let view: Id = msg_send![class!(NSView), alloc];
+        let view: Id = msg_send![view, initWithFrame: frame];
+        let _: () =
+            msg_send![view, setAutoresizingMask: NS_VIEW_WIDTH_SIZABLE | NS_VIEW_HEIGHT_SIZABLE];
+        // `setLayer:` first makes AppKit host this layer instead of its own.
+        let _: () = msg_send![view, setLayer: layer];
+        let _: () = msg_send![view, setWantsLayer: YES];
+        let corner = f32::from(corner) as f64;
+        if corner > 0. {
+            // On the view as well: AppKit turns the layer's clipping off again
+            // for views that don't ask for it.
+            let _: () = msg_send![view, setClipsToBounds: YES];
+            let _: () = msg_send![layer, setCornerRadius: corner];
+            let _: () = msg_send![layer, setMasksToBounds: YES];
+        }
+        SceneView {
+            view,
+            layer,
+            scale: 0.,
+        }
+    }
+
+    /// The layer asked for by [`Backdrop::scene`], once the frame has begun.
+    pub fn scene_layer(window: &Window) -> Option<SceneLayer> {
+        let gpui = gpui_view(window)?;
+        HOSTS.with_borrow(|hosts| {
+            let scene = hosts.get(&(gpui as usize))?.scene.as_ref()?;
+            Some(SceneLayer(scene.layer as usize))
+        })
+    }
+
+    /// Whether the window showing this layer is on screen.
+    pub fn layer_visible(layer: SceneLayer) -> bool {
+        let shows = |host: &Host| {
+            let scene = host.scene.as_ref();
+            scene.is_some_and(|scene| scene.layer as usize == layer.0)
+        };
+        HOSTS.with_borrow(|hosts| {
+            let mut hosts = hosts.iter();
+            hosts.any(|(gpui, host)| shows(host) && unsafe { on_screen(*gpui as Id) })
+        })
+    }
+
     unsafe fn teardown(mut host: Host) {
         teardown_media(&mut host);
+        teardown_scene(&mut host);
+        if let Some((view, _)) = host.pane.take() {
+            remove(view);
+        }
         if let Some(view) = host.color_view.take() {
             remove(view);
         }
@@ -665,7 +1138,7 @@ mod mac {
         }
     }
 
-    unsafe fn sync_backdrop(host: &mut Host, gpui: Id, backdrop: &Backdrop) -> bool {
+    unsafe fn sync_backdrop(host: &mut Host, gpui: Id, backdrop: &Backdrop, scale: f32) -> bool {
         let color_view = *host.color_view.get_or_insert_with(|| fill_view(gpui));
         if host.color != Some(backdrop.color) {
             set_layer_color(color_view, backdrop.color);
@@ -694,11 +1167,6 @@ mod mac {
                 None => {}
             }
             host.media_key = desired_key;
-            // Glass views must stay above the new backdrop layers.
-            for surface in host.surfaces.values() {
-                let parent: Id = msg_send![gpui, superview];
-                let _: () = msg_send![parent, addSubview: surface.view positioned: NS_WINDOW_BELOW relativeTo: gpui];
-            }
         } else if let (Some(BackdropMedia::Video { blur_sigma, .. }), Some(video)) =
             (&backdrop.media, host.video.as_mut())
         {
@@ -713,7 +1181,54 @@ mod mac {
                 host.dim = Some(backdrop.dim);
             }
         }
+
+        let under = (host.scene.is_some(), host.pane.is_some());
+        sync_pane(host, gpui, backdrop.pane.as_ref());
+        match backdrop.scene {
+            Some(corner) => {
+                let scene = host
+                    .scene
+                    .get_or_insert_with(|| install_scene(gpui, corner));
+                if scene.scale != scale {
+                    let _: () = msg_send![scene.layer, setContentsScale: scale as f64];
+                    scene.scale = scale;
+                }
+            }
+            None => teardown_scene(host),
+        }
+        if media_changed || (host.scene.is_some(), host.pane.is_some()) != under {
+            // New views land right under GPUI's; put the scene and the glass
+            // back above them, in that order.
+            let parent: Id = msg_send![gpui, superview];
+            let scene = host.scene.iter().map(|scene| scene.view);
+            for view in scene.chain(host.surfaces.values().map(|surface| surface.view)) {
+                let _: () =
+                    msg_send![parent, addSubview: view positioned: NS_WINDOW_BELOW relativeTo: gpui];
+            }
+        }
         media_changed
+    }
+
+    unsafe fn sync_pane(host: &mut Host, gpui: Id, style: Option<&GlassStyle>) {
+        let current = host.pane.as_ref().map(|(_, style)| style);
+        if current == style {
+            return;
+        }
+        if let Some((view, _)) = host.pane.take() {
+            remove(view);
+        }
+        let (Some(style), Some(class)) = (style, glass_class()) else {
+            return;
+        };
+        let parent: Id = msg_send![gpui, superview];
+        let view: Id = msg_send![class, alloc];
+        let view: Id = msg_send![view, initWithFrame: bounds_of(parent)];
+        let _: () =
+            msg_send![view, setAutoresizingMask: NS_VIEW_WIDTH_SIZABLE | NS_VIEW_HEIGHT_SIZABLE];
+        apply_glass_style(view, style);
+        let _: () =
+            msg_send![parent, addSubview: view positioned: NS_WINDOW_BELOW relativeTo: gpui];
+        host.pane = Some((view, style.clone()));
     }
 
     unsafe fn install_static_image(host: &mut Host, gpui: Id, path: &Path) {
@@ -933,6 +1448,22 @@ mod mac {
         host.dim_view = Some(fill_view(gpui));
     }
 
+    unsafe fn apply_glass_style(view: Id, style: &GlassStyle) {
+        let _: () = msg_send![view, setCornerRadius: f32::from(style.radius) as f64];
+        let tint = style.tint.map(|c| nscolor(c)).unwrap_or(NIL);
+        let _: () = msg_send![view, setTintColor: tint];
+        // NSGlassEffectViewStyleRegular = 0, Clear = 1.
+        let _: () = msg_send![view, setStyle: style.clear as isize];
+        // Follow the app's scheme, which can differ from the system's.
+        let name = if style.dark {
+            "NSAppearanceNameDarkAqua"
+        } else {
+            "NSAppearanceNameAqua"
+        };
+        let appearance: Id = msg_send![class!(NSAppearance), appearanceNamed: nsstring(name)];
+        let _: () = msg_send![view, setAppearance: appearance];
+    }
+
     /// Puts a glass surface under `bounds` (window coordinates) for this frame.
     pub fn glass_place(
         window: &Window,
@@ -972,9 +1503,14 @@ mod mac {
                             clear: false,
                             dark: false,
                         },
+                        alpha: 1.,
                         hidden: false,
                     }
                 });
+                if surface.alpha != host.fade {
+                    let _: () = msg_send![surface.view, setAlphaValue: host.fade as f64];
+                    surface.alpha = host.fade;
+                }
                 if surface.frame != frame {
                     let _: () = msg_send![surface.view, setFrame: frame];
                     surface.frame = frame;
@@ -984,24 +1520,24 @@ mod mac {
                     surface.hidden = false;
                 }
                 if surface.style != *style {
-                    let _: () = msg_send![surface.view, setCornerRadius: f32::from(style.radius) as f64];
-                    let tint = style.tint.map(|c| nscolor(c)).unwrap_or(NIL);
-                    let _: () = msg_send![surface.view, setTintColor: tint];
-                    // NSGlassEffectViewStyleRegular = 0, Clear = 1.
-                    let _: () = msg_send![surface.view, setStyle: style.clear as isize];
-                    // Follow the app's scheme, which can differ from the system's.
-                    let name = if style.dark {
-                        "NSAppearanceNameDarkAqua"
-                    } else {
-                        "NSAppearanceNameAqua"
-                    };
-                    let appearance: Id =
-                        msg_send![class!(NSAppearance), appearanceNamed: nsstring(name)];
-                    let _: () = msg_send![surface.view, setAppearance: appearance];
+                    apply_glass_style(surface.view, style);
                     surface.style = style.clone();
                 }
             }
             host.seen.insert(key);
+        });
+    }
+
+    /// Opacity for the surfaces placed after this call, until the next one:
+    /// GPUI's own `opacity` doesn't reach native views.
+    pub fn glass_fade(window: &Window, alpha: f32) {
+        let Some(gpui) = gpui_view(window) else {
+            return;
+        };
+        HOSTS.with_borrow_mut(|hosts| {
+            if let Some(host) = hosts.get_mut(&(gpui as usize)) {
+                host.fade = alpha.clamp(0., 1.);
+            }
         });
     }
 

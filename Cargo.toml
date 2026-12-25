@@ -8,17 +8,24 @@ repository = "https://github.com/RafaelMouraG/Enki"
 
 [dependencies]
 anyhow = "1.0"
+bytemuck = { version = "1", features = ["derive"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 dirs = "6.0"
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
 gpui = "0.2.2"
+half = { version = "2", features = ["bytemuck"] }
 image = { version = "0.25", default-features = false, features = ["bmp", "dds", "exr", "ff", "gif", "hdr", "ico", "jpeg", "png", "pnm", "qoi", "tga", "tiff", "webp"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 unicode-segmentation = "1.12"
 ureq = "3"
+ttf-parser = "0.25"
 uuid = { version = "1", features = ["v4"] }
+# Renders the water behind the interface (see src/scene/).
+wgpu = { version = "31", default-features = false, features = ["std", "wgsl"] }
+pollster = "1"
+log = "0.4"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Compile Metal shaders at runtime so building doesn't need Xcode's Metal toolchain.
@@ -27,6 +34,7 @@ gpui = { version = "0.2.2", features = ["runtime_shaders"] }
 objc = "0.2"
 raw-window-handle = "0.6"
 tray-icon = { version = "0.21", default-features = false }
+wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "metal"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # gpui 0.2.2 pulls xattr 0.2.3 (via its http client), which needs `libc::ENOATTR`;
@@ -34,6 +42,7 @@ tray-icon = { version = "0.21", default-features = false }
 libc = "=0.2.189"
 ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
 notify-rust = { version = "4", default-features = false, features = ["z"] }
+wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "vulkan", "gles"] }
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
 # Dependencies (image decoding especially) are painfully slow unoptimized.

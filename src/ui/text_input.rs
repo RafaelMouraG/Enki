@@ -13,7 +13,7 @@ use gpui::{
     CursorStyle, ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter,
     FocusHandle, Focusable, GlobalElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine, SharedString, Style,
-    TextRun, UTF16Selection, UnderlineStyle, Window,
+    TextRun, UTF16Selection, Window,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -744,6 +744,7 @@ struct TextElement {
 
 struct PrepaintState {
     line: Option<ShapedLine>,
+    marked: Option<PaintQuad>,
     cursor: Option<PaintQuad>,
     selection: Option<PaintQuad>,
     scroll_offset: Pixels,
@@ -817,37 +818,10 @@ impl Element for TextElement {
             underline: None,
             strikethrough: None,
         };
-        let runs = if let Some(marked_range) = input.marked_range.as_ref() {
-            vec![
-                TextRun {
-                    len: marked_range.start,
-                    ..run.clone()
-                },
-                TextRun {
-                    len: marked_range.end - marked_range.start,
-                    underline: Some(UnderlineStyle {
-                        color: Some(run.color),
-                        thickness: px(1.0),
-                        wavy: false,
-                    }),
-                    ..run.clone()
-                },
-                TextRun {
-                    len: display_text.len() - marked_range.end,
-                    ..run
-                },
-            ]
-            .into_iter()
-            .filter(|run| run.len > 0)
-            .collect()
-        } else {
-            vec![run]
-        };
-
         let font_size = style.font_size.to_pixels(window.rem_size());
         let line = window
             .text_system()
-            .shape_line(display_text, font_size, &runs, None);
+            .shape_line(display_text, font_size, &[run], None);
 
         let cursor_pos = if is_empty {
             px(0.)
@@ -864,6 +838,22 @@ impl Element for TextElement {
                 bounds.size.width,
             )
         };
+        let x_at = |index: usize| {
+            let x = bounds.left() + line.x_for_index(index) - scroll_offset;
+            x.clamp(bounds.left(), bounds.right())
+        };
+        // What an input method is still working on. Not underlined text: GPUI's
+        // underlines take things away here (see `glass::clear`).
+        let marked = input.marked_range.as_ref().map(|marked| {
+            let y = bounds.top() + (bounds.size.height + line.ascent + line.descent) / 2.;
+            fill(
+                Bounds::from_corners(
+                    point(x_at(marked.start), y - px(1.)),
+                    point(x_at(marked.end), y),
+                ),
+                text_color,
+            )
+        });
         let (selection, cursor) = if selected_range.is_empty() {
             (
                 None,
@@ -879,21 +869,11 @@ impl Element for TextElement {
                 )),
             )
         } else {
-            let left = f32::from(bounds.left());
-            let right = f32::from(bounds.right());
-            let start_x = px(
-                f32::from(bounds.left() + line.x_for_index(selected_range.start) - scroll_offset)
-                    .clamp(left, right),
-            );
-            let end_x = px(
-                f32::from(bounds.left() + line.x_for_index(selected_range.end) - scroll_offset)
-                    .clamp(left, right),
-            );
             (
                 Some(fill(
                     Bounds::from_corners(
-                        point(start_x, bounds.top()),
-                        point(end_x, bounds.bottom()),
+                        point(x_at(selected_range.start), bounds.top()),
+                        point(x_at(selected_range.end), bounds.bottom()),
                     ),
                     selection_color,
                 )),
@@ -902,6 +882,7 @@ impl Element for TextElement {
         };
         PrepaintState {
             line: Some(line),
+            marked,
             cursor,
             selection,
             scroll_offset,
@@ -936,6 +917,9 @@ impl Element for TextElement {
             cx,
         )
         .ok();
+        if let Some(marked) = prepaint.marked.take() {
+            window.paint_quad(marked);
+        }
 
         if focus_handle.is_focused(window) {
             if let Some(cursor) = prepaint.cursor.take() {

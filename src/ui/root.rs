@@ -1,39 +1,59 @@
-//! The main window: title bar, sidebar and the current page.
+//! The main window: title bar, the bar of pages and the current one.
 
-use std::{path::PathBuf, sync::Arc, time::Instant};
+use std::{
+    cell::Cell,
+    path::PathBuf,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use gpui::{
-    canvas, div, img, linear_color_stop, linear_gradient, point, prelude::*, px, AnyElement, App,
-    BoxShadow, Context, Decorations, Entity, FocusHandle, Focusable, ImageId, ImageSource,
-    MouseButton, ObjectFit, Pixels, RenderImage, ResizeEdge, SharedString, Subscription, Tiling,
-    Window, WindowControlArea,
+    canvas, deferred, div, img, linear_color_stop, linear_gradient, point, prelude::*, px,
+    Animation, AnimationExt as _, AnyElement, App, BoxShadow, Context, Decorations, Entity,
+    FocusHandle, Focusable, ImageId, ImageSource, KeyDownEvent, MouseButton, ObjectFit, Pixels,
+    Point, RenderImage, ResizeEdge, ScrollHandle, SharedString, Subscription, Tiling, Window,
+    WindowControlArea,
 };
 use image::{Frame, RgbaImage};
 
 use crate::{
     actions,
     assets::Icon,
+    motion::Spring,
     native,
+    scene::{self, Look, Wall},
     state::{Enki, Page},
     theme::{radius, with_alpha, Theme, UI_FONT},
     timer::Phase,
     ui::{
-        components::StyledExt as _,
-        components::{icon, icon_button, icon_sized, WindowDrag},
-        on_model, settings_page, sidebar, stats_page, tasks_page,
+        components::{
+            ease_out_cubic, icon, icon_button, icon_sized, StyledExt as _, Symbol, WindowDrag,
+        },
+        glass,
+        nav::{self, Bar},
+        on_model,
+        player::{self, Floating},
+        settings_page, stats_page, tasks_page,
         text_input::{TextInput, TextInputEvent},
-        timer_page, wrapped_page,
+        timer_page,
+        water::{self, Tide, Water},
+        wrapped_page, Room, Wish,
     },
     wallpaper::WallpaperContent,
 };
 
 pub const TITLEBAR_HEIGHT: f32 = 52.;
-/// Room left for the macOS traffic lights.
-pub const TRAFFIC_LIGHTS_WIDTH: f32 = 84.;
+/// Where the title starts; on macOS that's next to the traffic lights.
+const TITLE_X: f32 = if cfg!(target_os = "macos") { 92. } else { 28. };
 /// Corner radius of floating client-decorated windows (Linux Wayland/X11).
 const WINDOW_RADIUS: Pixels = px(12.);
 /// Transparent outer margin for the drop shadow and resize grips on Linux CSD.
 const WINDOW_SHADOW_INSET: Pixels = px(12.);
+/// How much an album cover fades into the wall behind the Wrapped page.
+const COVER_DIM: f32 = 0.42;
+/// In the dark theme, covers lighter than this fade until they're no lighter.
+const COVER_LIGHT: f32 = 0.2;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct WindowCorners {
@@ -271,23 +291,86 @@ pub struct RootView {
     pub new_task_estimate: u32,
     pub editing_task: Option<String>,
     pub edit_task_input: Entity<TextInput>,
-    pub intention_input: Entity<TextInput>,
-    /// Which dropdown in the settings page is open.
+    /// Which dropdown is open.
     pub open_menu: Option<SharedString>,
     pub drag: WindowDrag,
+    /// How far the current page is scrolled.
+    pub scroll: ScrollHandle,
+    scrolled_page: Page,
+    /// This frame's connection to the water scene, when it's on.
+    pub tide: Option<Tide>,
+    water: Water,
+    pub parts: Parts,
+    pub bar: Bar,
+    pub player: Floating,
     rounded_wallpaper: RoundedWallpaperCache,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
+}
+
+/// Parts of the window that come and go: 1 in place, 0 away.
+pub struct Parts {
+    /// The bar of pages.
+    pub nav: Spring,
+    /// The line about the session under way, instead of the phase switch.
+    pub underway: Spring,
+    /// The scale, while it sets how long a session will be.
+    pub scale: Spring,
+    last: Instant,
+}
+
+impl Parts {
+    fn new(nav: bool) -> Self {
+        let nav = f32::from(u8::from(nav));
+        Self {
+            nav: Spring::new(nav, 1.7, 0.92),
+            underway: Spring::new(0., 1.5, 1.),
+            scale: Spring::new(1., 1.2, 1.),
+            last: Instant::now(),
+        }
+    }
+
+    /// Moves everything along; true while something is still on its way.
+    fn step(&mut self, nav: bool, underway: bool, scale: bool, instant: bool) -> bool {
+        let now = Instant::now();
+        let dt = now.saturating_duration_since(self.last).as_secs_f32();
+        self.last = now;
+        let mut moving = false;
+        for (part, shown) in [
+            (&mut self.nav, nav),
+            (&mut self.underway, underway),
+            (&mut self.scale, scale),
+        ] {
+            part.target = f32::from(u8::from(shown));
+            if instant || part.settled(0.001) {
+                part.jump(part.target);
+            } else {
+                part.step(dt.min(1. / 30.));
+                moving = true;
+            }
+        }
+        moving
+    }
 }
 
 impl RootView {
     pub fn new(model: Entity<Enki>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let task_input = cx.new(|cx| TextInput::new("Adicionar tarefa…", cx));
         let edit_task_input = cx.new(|cx| TextInput::new("Título da tarefa…", cx));
-        let intention_input = cx.new(|cx| TextInput::new("No que você vai focar?", cx));
-
+        let (page, bar_open) = {
+            let enki = model.read(cx);
+            (enki.page, enki.settings.sidebar_open)
+        };
         let subscriptions = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
+            // The water slows down in windows nobody is using, and menus close.
+            cx.observe_window_activation(window, |this, window, cx| {
+                if !window.is_window_active() {
+                    this.open_menu = None;
+                }
+                cx.notify();
+            }),
+            cx.observe_window_bounds(window, |this, window, _| this.water.window_moved(window)),
             cx.observe_window_appearance(window, |this, window, cx| {
                 let appearance = window.appearance();
                 this.model
@@ -321,13 +404,6 @@ impl RootView {
                 }
                 TextInputEvent::Changed => {}
             }),
-            cx.subscribe(&intention_input, |this, input, event, cx| match event {
-                TextInputEvent::Changed | TextInputEvent::Submit => {
-                    let text = input.read(cx).text().to_string();
-                    this.model.update(cx, |m, cx| m.set_intention(text, cx));
-                }
-                TextInputEvent::Cancel => {}
-            }),
         ];
 
         Self {
@@ -336,17 +412,36 @@ impl RootView {
             new_task_estimate: 1,
             editing_task: None,
             edit_task_input,
-            intention_input,
             // Dev helper for screenshots of an open dropdown.
             open_menu: cfg!(debug_assertions)
                 .then(|| std::env::var("ENKI_DEBUG_MENU").ok())
                 .flatten()
                 .map(SharedString::from),
             drag: WindowDrag::default(),
+            scroll: ScrollHandle::new(),
+            scrolled_page: page,
+            tide: None,
+            water: Water::default(),
+            parts: Parts::new(bar_open),
+            bar: Bar::default(),
+            player: Floating::default(),
             rounded_wallpaper: RoundedWallpaperCache::default(),
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Where the page goes in a window of this size, next to the bar.
+    fn room(&self, page: Page, size: (f32, f32), cx: &App) -> Room {
+        let wide = |inner: f32| Wish { inner, right: 0. };
+        let wish = match page {
+            Page::Timer => timer_page::wish(self, size, cx),
+            Page::Tasks => wide(tasks_page::WIDTH),
+            Page::Stats => wide(stats_page::WIDTH),
+            Page::Wrapped => wide(wrapped_page::WIDTH),
+            Page::Settings(_) => wide(settings_page::WIDTH),
+        };
+        wish.room(size, self.parts.nav.value)
     }
 
     pub fn focus_task_input(&self, window: &mut Window, cx: &mut App) {
@@ -368,33 +463,25 @@ impl RootView {
         cx.notify();
     }
 
+    /// `title` goes at the start and `heading` in the middle, or this far from it.
     fn titlebar(
         &self,
-        title: AnyElement,
-        sidebar_open: bool,
+        title: Option<AnyElement>,
+        heading: Option<(AnyElement, f32)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
-        let model = self.model.clone();
         let client_decorated = matches!(window.window_decorations(), Decorations::Client { .. });
-        let lights = cfg!(target_os = "macos");
-
-        let sidebar_btn = (!sidebar_open).then(|| {
-            icon_button(
-                "titlebar-sidebar",
-                Icon::PanelLeft,
-                &theme,
-                window,
-                cx,
-                on_model(&model, |m, cx| {
-                    m.update_settings(cx, |s| s.sidebar_open = !s.sidebar_open)
-                }),
-            )
-        });
+        let symbol = Symbol {
+            glyph: Icon::Mini,
+            size: 16.,
+            room: 30.,
+            ink: theme.text_muted,
+        };
         let mini_btn = icon_button(
             "titlebar-mini",
-            Icon::Mini,
+            symbol,
             &theme,
             window,
             cx,
@@ -406,14 +493,7 @@ impl RootView {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(8.))
             .h(px(TITLEBAR_HEIGHT))
-            .pr(px(12.))
-            .pl(px(if !sidebar_open && lights {
-                TRAFFIC_LIGHTS_WIDTH
-            } else {
-                20.
-            }))
             .window_control_area(WindowControlArea::Drag)
             .when(client_decorated, |d| self.drag.attach(d))
             .on_click(|event, window, _| {
@@ -426,36 +506,49 @@ impl RootView {
                     }
                 }
             })
-            .children(sidebar_btn)
-            .child(title)
-            .child(div().flex_1())
-            .child(mini_btn)
-            .when(client_decorated, |d| d.child(window_controls(&theme)))
+            // Two sides of the same width, so the middle is the middle. Padding of
+            // their own would count on top of it.
+            .child(
+                div().flex_1().min_w_0().child(
+                    div()
+                        .flex()
+                        .w_full()
+                        .pl(px(TITLE_X))
+                        .children(title),
+                ),
+            )
+            .children(heading.map(|(heading, shift)| {
+                div().relative().flex_none().left(px(shift)).child(heading)
+            }))
+            .child(
+                div().flex_1().min_w_0().child(
+                    div()
+                        .flex()
+                        .w_full()
+                        .items_center()
+                        .justify_end()
+                        .gap(px(8.))
+                        .pr(px(12.))
+                        .child(mini_btn)
+                        .when(client_decorated, |d| d.child(window_controls(&theme))),
+                ),
+            )
     }
 
-    fn page_title(&self, cx: &App) -> AnyElement {
+    /// Pages start with their name in large type. The title bar repeats it once
+    /// that has scrolled away. The timer needs no name, and the settings have the
+    /// names of their sections there all the time.
+    fn page_title(&self, cx: &App) -> Option<AnyElement> {
         let theme = Theme::get(cx);
         let enki = self.model.read(cx);
+        let shown = ((-f32::from(self.scroll.offset().y) - 26.) / 22.).clamp(0., 1.);
         let (glyph, title): (Icon, SharedString) = match enki.page {
-            Page::Timer => match enki.timer.phase() {
-                Phase::Focus => (
-                    Icon::Timer,
-                    enki.current_task_title()
-                        .map(|t| SharedString::from(t.to_string()))
-                        .unwrap_or_else(|| "Sessão de foco".into()),
-                ),
-                Phase::ShortBreak => (Icon::Coffee, "Pausa curta".into()),
-                Phase::LongBreak => (Icon::Coffee, "Pausa longa".into()),
-            },
+            Page::Timer | Page::Settings(_) => return None,
             Page::Tasks => (Icon::ListChecks, "Tarefas".into()),
             Page::Stats => (Icon::Chart, "Estatísticas".into()),
             Page::Wrapped => (Icon::Music, "Wrapped".into()),
-            Page::Settings(section) => (
-                Icon::Settings,
-                format!("Configurações · {}", section.label()).into(),
-            ),
         };
-        div()
+        let title = div()
             .flex()
             .items_center()
             .gap(px(8.))
@@ -463,9 +556,11 @@ impl RootView {
             .text_size(px(14.))
             .font_weight(gpui::FontWeight::MEDIUM)
             .text_color(theme.text)
-            .child(icon(glyph).text_color(theme.accent))
-            .child(div().min_w_0().ellipsis_child(title))
-            .into_any_element()
+            .opacity(shown)
+            .top(px(5. * (1. - shown)))
+            .child(icon(glyph).text_color(theme.accent_text))
+            .child(div().min_w_0().ellipsis_child(title));
+        Some(title.into_any_element())
     }
 
     /// The wallpaper drawn by GPUI. When a native backdrop is active (macOS
@@ -478,6 +573,24 @@ impl RootView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let theme = Theme::get(cx).clone();
+        if theme.scene {
+            // The scene includes the wallpaper. With a layer of its own there's
+            // nothing to paint here.
+            self.rounded_wallpaper.clear(cx);
+            let image = self.water.image()?.clone();
+            return Some(
+                img(ImageSource::Render(image))
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Fill)
+                    .rounded_tl(corners.tl)
+                    .rounded_tr(corners.tr)
+                    .rounded_br(corners.br)
+                    .rounded_bl(corners.bl)
+                    .into_any_element(),
+            );
+        }
         if theme.native_backdrop || self.model.read(cx).wallpaper.is_none() {
             self.rounded_wallpaper.clear(cx);
             return None;
@@ -581,6 +694,8 @@ impl RootView {
     fn shades(&self, corners: WindowCorners, cx: &App) -> Option<AnyElement> {
         let theme = Theme::get(cx);
         self.model.read(cx).wallpaper.as_ref()?;
+        // The water already darkens the bottom.
+        let bottom = !theme.scene;
         Some(
             div()
                 .absolute()
@@ -600,26 +715,28 @@ impl RootView {
                             linear_color_stop(with_alpha(theme.scrim, 0.), 1.),
                         )),
                 )
-                .child(
-                    div()
-                        .absolute()
-                        .bottom_0()
-                        .left_0()
-                        .right_0()
-                        .h(px(200.))
-                        .rounded_bl(corners.bl)
-                        .rounded_br(corners.br)
-                        .bg(linear_gradient(
-                            180.,
-                            linear_color_stop(with_alpha(theme.scrim, 0.), 0.),
-                            linear_color_stop(with_alpha(theme.scrim, 0.6), 1.),
-                        )),
-                )
+                .when(bottom, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(200.))
+                            .rounded_bl(corners.bl)
+                            .rounded_br(corners.br)
+                            .bg(linear_gradient(
+                                180.,
+                                linear_color_stop(with_alpha(theme.scrim, 0.), 0.),
+                                linear_color_stop(with_alpha(theme.scrim, 0.6), 1.),
+                            )),
+                    )
+                })
                 .into_any_element(),
         )
     }
 
-    /// Floating error toast, visible even when the sidebar is collapsed.
+    /// Floating error toast, on every page.
     fn error_toast(&self, cx: &App) -> Option<AnyElement> {
         let message = self.model.read(cx).error.clone()?;
         let theme = Theme::get(cx);
@@ -666,8 +783,14 @@ impl RootView {
     fn begin_glass(&self, window: &Window, cx: &App) {
         let theme = Theme::get(cx);
         let enki = self.model.read(cx);
+        let has_scene = theme.scene && scene::has_own_layer();
         let backdrop = theme.native_backdrop.then(|| {
-            let media = enki.wallpaper.as_ref().map(|w| match &w.content {
+            // The scene draws images itself; only videos stay under it.
+            let wallpaper = enki
+                .wallpaper
+                .as_ref()
+                .filter(|w| !has_scene || w.is_native_video());
+            let media = wallpaper.map(|w| match &w.content {
                 WallpaperContent::Static => native::BackdropMedia::Image(w.preview.as_path()),
                 WallpaperContent::Animated(img) => native::BackdropMedia::Animated(img.clone()),
                 WallpaperContent::Video {
@@ -681,9 +804,102 @@ impl RootView {
                 color: theme.window_bg,
                 media,
                 dim: with_alpha(theme.scrim, enki.settings.background_dim as f32 / 100.0),
+                scene: has_scene.then_some(px(0.)),
+                pane: None,
             }
         });
         native::glass_begin(window, theme.native_glass, backdrop);
+    }
+
+    /// Tells the water scene about this frame.
+    fn begin_water(
+        &mut self,
+        size: (f32, f32),
+        offset: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Tide> {
+        if !Theme::get(cx).scene {
+            self.water.drain(cx);
+            return None;
+        }
+        let (input, wall, finished) = {
+            let enki = self.model.read(cx);
+            let mut input = water::describe(enki, Theme::get(cx), size, window);
+            input.calm = if enki.page == Page::Timer { 0. } else { 1. };
+            let wall = match &enki.cover {
+                // The tank takes on the cover on the poster.
+                Some(cover) if enki.page == Page::Wrapped => {
+                    let theme = Theme::get(cx).around(cover.tint);
+                    input.look = Look::new(
+                        theme.accent,
+                        theme.is_dark,
+                        theme.scrim,
+                        cover_dim(cover.light, theme.is_dark),
+                    );
+                    Wall::File(cover.path.clone())
+                }
+                _ => enki.scene_wall(),
+            };
+            (input, wall, enki.finished_phases)
+        };
+        fn access(view: &mut RootView) -> &mut Water {
+            &mut view.water
+        }
+        let mut water = std::mem::take(&mut self.water);
+        let tide = water.begin(access, input, wall, finished, offset, window, cx);
+        self.water = water;
+        Some(tide)
+    }
+}
+
+/// Brings a page in: it rises a little while fading in, glass included.
+/// Replays whenever `key` changes.
+fn entrance(key: &str, page: AnyElement, theme: &Theme) -> AnyElement {
+    let holder = div().relative().flex().flex_col().size_full();
+    if theme.reduce_motion {
+        return holder.child(page).into_any_element();
+    }
+    let shown = Rc::new(Cell::new(0.));
+    holder
+        .child(glass_alpha(shown.clone()))
+        .child(page)
+        .child(glass_alpha(Rc::new(Cell::new(1.))))
+        .with_animation(
+            SharedString::from(format!("page-{key}")),
+            Animation::new(Duration::from_millis(340)).with_easing(ease_out_cubic),
+            move |el, t| {
+                shown.set(t);
+                el.opacity(t).top(px(12. * (1. - t)))
+            },
+        )
+        .into_any_element()
+}
+
+/// Fades something together with the glass under it.
+pub fn faded(alpha: f32, child: AnyElement) -> impl IntoElement {
+    div()
+        .flex_none()
+        .opacity(alpha)
+        .child(glass_alpha(Rc::new(Cell::new(alpha))))
+        .child(child)
+        .child(glass_alpha(Rc::new(Cell::new(1.))))
+}
+
+/// How opaque the glass after this is.
+fn glass_alpha(alpha: Rc<Cell<f32>>) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |_, _, window, _| glass::fade(window, alpha.get()),
+    )
+    .absolute()
+    .size_0()
+}
+
+fn page_key(page: Page) -> String {
+    match page {
+        Page::Settings(section) => format!("settings-{}", section.label()),
+        page => format!("{page:?}").to_lowercase(),
     }
 }
 
@@ -853,10 +1069,17 @@ impl Focusable for RootView {
 
 impl Render for RootView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (page, sidebar_open) = {
+        let (page, bar_open, idle, phase) = {
             let enki = self.model.read(cx);
-            (enki.page, enki.settings.sidebar_open)
+            let timer = &enki.timer;
+            (enki.page, enki.settings.sidebar_open, timer.is_idle(), timer.phase())
         };
+        if page != self.scrolled_page {
+            // Every page starts at its top, with a handle of its own.
+            self.scrolled_page = page;
+            self.scroll = ScrollHandle::new();
+            self.open_menu = None;
+        }
         self.begin_glass(window, cx);
 
         let client_tiling = match window.window_decorations() {
@@ -871,41 +1094,69 @@ impl Render for RootView {
             .unwrap_or_default();
 
         let mut inner = window.viewport_size();
+        let mut offset = water::no_offset();
         if let Some(tiling) = client_tiling {
             if !tiling.left {
                 inner.width -= WINDOW_SHADOW_INSET;
+                offset.x = WINDOW_SHADOW_INSET;
             }
             if !tiling.right {
                 inner.width -= WINDOW_SHADOW_INSET;
             }
             if !tiling.top {
                 inner.height -= WINDOW_SHADOW_INSET;
+                offset.y = WINDOW_SHADOW_INSET;
             }
             if !tiling.bottom {
                 inner.height -= WINDOW_SHADOW_INSET;
             }
         }
         let inner_size = (f32::from(inner.width).max(1.), f32::from(inner.height).max(1.));
+        let sets_length = idle && phase == Phase::Focus;
+        let instant = Theme::get(cx).reduce_motion;
+        if self.parts.step(bar_open, !idle, sets_length, instant) {
+            window.request_animation_frame();
+        }
+        let sliding = !self.parts.nav.settled(0.001);
+        let room = self.room(page, inner_size, cx);
+        self.tide = self.begin_water(inner_size, offset, window, cx).map(|tide| Tide {
+            // The digits ride along with the page instead of trailing behind it.
+            live: tide.live || sliding,
+            ..tide
+        });
 
         let title = self.page_title(cx);
         let background = self.background(corners, inner_size, cx);
         let shades = self.shades(corners, cx);
+        let heading = match page {
+            Page::Timer => Some(timer_page::heading(self, window, cx)),
+            Page::Settings(section) => Some(settings_page::heading(self, section, window, cx)),
+            _ => None,
+        };
+        // In the middle of the page.
+        let heading = heading.map(|heading| (heading, (room.left - room.right) / 2.));
         let titlebar = self
-            .titlebar(title, sidebar_open, window, cx)
+            .titlebar(title, heading, window, cx)
             .into_any_element();
         let body: AnyElement = match page {
-            Page::Timer => timer_page::render(self, window, cx),
-            Page::Tasks => tasks_page::render(self, window, cx),
-            Page::Stats => stats_page::render(self, window, cx),
-            Page::Wrapped => wrapped_page::render(self, window, cx),
-            Page::Settings(section) => settings_page::render(self, section, window, cx),
+            Page::Timer => timer_page::render(self, &room, window, cx),
+            Page::Tasks => tasks_page::render(self, &room, window, cx),
+            Page::Stats => stats_page::render(self, &room, window, cx),
+            Page::Wrapped => wrapped_page::render(self, &room, window, cx),
+            Page::Settings(section) => settings_page::render(self, &room, section, window, cx),
         };
-        let sidebar =
-            sidebar_open.then(|| sidebar::render(self, corners.tl, corners.bl, window, cx));
+        let body = entrance(&page_key(page), body, Theme::get(cx));
+        let nav = nav::render(self, inner_size.1, window, cx);
+        let beside = self.bar.shown(&self.parts);
+        let music = player::floating(self, beside, inner_size.1, window, cx);
+        let tide = self.tide.clone();
         let error_toast = self.error_toast(cx);
+        let gauge = match page {
+            Page::Timer => timer_page::side_gauge(self, inner_size.1, &room, window, cx),
+            _ => None,
+        };
 
         let theme = Theme::get(cx).clone();
-        let liquid = theme.liquid();
 
         let has_untiled_edge = |t: Tiling| !(t.top && t.bottom && t.left && t.right);
         let window_outline = client_tiling.and_then(|tiling| {
@@ -938,6 +1189,11 @@ impl Render for RootView {
                 this.model.update(cx, |m, cx| m.navigate(Page::Tasks, cx));
                 this.focus_task_input(window, cx);
             }))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && this.open_menu.take().is_some() {
+                    cx.notify();
+                }
+            }))
             .relative()
             .size_full()
             .flex()
@@ -947,9 +1203,7 @@ impl Render for RootView {
             .text_color(theme.text)
             .when(!theme.native_backdrop, |d| d.bg(theme.window_bg))
             .children(background)
-            // Over the whole window, or the floating sidebar's gaps show a seam.
             .children(shades)
-            .children(sidebar)
             .child(
                 div()
                     .id("main")
@@ -959,19 +1213,28 @@ impl Render for RootView {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .when(sidebar_open && !liquid, |d| {
-                        d.border_l_1().border_color(theme.border)
+                    .when(page == Page::Timer, |d| {
+                        d.children(tide.as_ref().map(Tide::pointer))
                     })
+                    .children(gauge)
                     .child(titlebar)
                     .child(div().flex().flex_col().flex_1().min_h_0().child(body)),
             )
+            .child(nav)
+            .children(music)
             .children(error_toast)
             .children(window_outline)
-            // Painted last: hides glass views nothing placed this frame.
+            // Painted last, after the menus: hides glass views nothing placed this
+            // frame, and passes the frame on to the water.
             .child(
-                canvas(|_, _, _| {}, |_, _, window, _| native::glass_end(window))
-                    .absolute()
-                    .size_0(),
+                deferred(
+                    div()
+                        .absolute()
+                        .size_0()
+                        .children(tide.as_ref().map(Tide::commit))
+                        .child(canvas(|_, _, _| {}, |_, _, window, _| native::glass_end(window))),
+                )
+                .with_priority(9),
             )
             .when(corners.any(), |d| {
                 d.rounded_tl(corners.tl)
@@ -1015,9 +1278,31 @@ impl Render for RootView {
     }
 }
 
+/// How much a cover this light fades, for the page to stay readable over it.
+fn cover_dim(light: f32, is_dark: bool) -> f32 {
+    if is_dark && light > COVER_LIGHT {
+        1. - (1. - COVER_DIM) * COVER_LIGHT / light
+    } else {
+        COVER_DIM
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn light_covers_fade_more_in_the_dark_theme() {
+        for light in [0., 0.1, COVER_LIGHT] {
+            assert_eq!(cover_dim(light, true), COVER_DIM);
+        }
+        let darkest = (1. - COVER_DIM) * COVER_LIGHT;
+        for light in [0.3, 0.6, 1.] {
+            let left = (1. - cover_dim(light, true)) * light;
+            assert!((left - darkest).abs() < 1e-6, "{light}: {left}");
+            assert_eq!(cover_dim(light, false), COVER_DIM);
+        }
+    }
 
     #[test]
     fn crop_rect_for_aspect_centers_wide_and_tall_sources() {

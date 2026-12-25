@@ -1,5 +1,5 @@
-//! Development driver: plays a small script against the main window and saves
-//! screenshots of it. Debug builds only.
+//! Development driver: plays a small script against a window and saves screenshots
+//! of it. Debug builds only.
 //!
 //! `ENKI_DEBUG_SCRIPT="wait 800; page tasks; shot /tmp/tasks.png; quit"` or
 //! `ENKI_DEBUG_SCRIPT=@file` with one command per line. Commands:
@@ -9,9 +9,10 @@
 //! - `move x y`, `down`, `up`, `click x y`, `drag x0 y0 x1 y1 <ms>`, `leave` (macOS)
 //! - `key <keystroke>` (`key cmd-b`), `type <text>`
 //! - `size w h`, `mini` (toggles the mini window), `windows` (counts them)
+//! - `at mini`, `at main` (which window what comes next is for; the main one at first)
 //! - `park` (moves the window almost off the screen; it still renders)
 //! - `elapsed <seconds>` (fast-forwards the running timer)
-//! - `shot <png>`, `shotmini <png>`
+//! - `shot <png>`
 //! - `rec <dir> <fps> <ms>` (keeps filming while the next commands run; frames
 //!   are numbered by when they were taken, so a missing number is a late one)
 //!
@@ -19,7 +20,11 @@
 //! `ENKI_DEBUG_UNSEEN=1` scripts also work while the window is covered or the
 //! screen is locked (macOS).
 
-use std::{path::Path, time::Duration};
+use std::{
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 use gpui::{
     point, px, size, AnyWindowHandle, App, AppContext as _, AsyncApp, Keystroke, Modifiers, Pixels,
@@ -264,7 +269,7 @@ pub fn run_script(cx: &mut App) {
         cx.spawn(async move |cx: &mut AsyncApp| loop {
             pause(cx, 16).await;
             let mut target = None;
-            with_main(cx, |window, _| target = native::pointer_target(window));
+            with_window(cx, |window, _| target = native::pointer_target(window));
             if let Some(target) = target {
                 native::draw_unseen(target);
             }
@@ -275,7 +280,7 @@ pub fn run_script(cx: &mut App) {
         let mut pointer = point(px(0.), px(0.));
         // Opening the window takes a while on a busy machine.
         for _ in 0..500 {
-            if main_window(cx).is_some() {
+            if current_window(cx).is_some() {
                 break;
             }
             pause(cx, 20).await;
@@ -293,18 +298,22 @@ async fn pause(cx: &AsyncApp, ms: u64) {
         .await;
 }
 
-fn main_window(cx: &AsyncApp) -> Option<AnyWindowHandle> {
-    cx.update(|cx| crate::main_window_handle(cx)).ok().flatten()
+/// The script is at the mini window.
+static AT_MINI: AtomicBool = AtomicBool::new(false);
+
+fn current_window(cx: &AsyncApp) -> Option<AnyWindowHandle> {
+    let handle = |cx: &mut App| {
+        if AT_MINI.load(Ordering::Relaxed) {
+            crate::mini_window_handle(cx)
+        } else {
+            crate::main_window_handle(cx)
+        }
+    };
+    cx.update(handle).ok().flatten()
 }
 
-fn with_main(cx: &mut AsyncApp, f: impl FnOnce(&mut Window, &mut App)) {
-    if let Some(handle) = main_window(cx) {
-        cx.update_window(handle, |_, window, cx| f(window, cx)).ok();
-    }
-}
-
-fn with_mini(cx: &mut AsyncApp, f: impl FnOnce(&mut Window, &mut App)) {
-    if let Some(handle) = cx.update(|cx| crate::mini_window_handle(cx)).ok().flatten() {
+fn with_window(cx: &mut AsyncApp, f: impl FnOnce(&mut Window, &mut App)) {
+    if let Some(handle) = current_window(cx) {
         cx.update_window(handle, |_, window, cx| f(window, cx)).ok();
     }
 }
@@ -313,7 +322,7 @@ fn with_mini(cx: &mut AsyncApp, f: impl FnOnce(&mut Window, &mut App)) {
 /// while the event runs, as with real input.
 fn send(cx: &mut AsyncApp, kind: Pointer, at: Point<Pixels>) {
     let mut target = None;
-    with_main(cx, |window, _| target = native::pointer_target(window));
+    with_window(cx, |window, _| target = native::pointer_target(window));
     if let Some(target) = target {
         native::send_pointer(target, kind, at);
     }
@@ -370,7 +379,7 @@ async fn run(command: &str, pointer: &mut Point<Pixels>, cx: &mut AsyncApp) {
         }
         "key" => {
             if let Ok(keystroke) = Keystroke::parse(rest) {
-                with_main(cx, |window, cx| {
+                with_window(cx, |window, cx| {
                     window.dispatch_keystroke(keystroke, cx);
                 });
             }
@@ -382,7 +391,7 @@ async fn run(command: &str, pointer: &mut Point<Pixels>, cx: &mut AsyncApp) {
                     key: ch.to_lowercase().to_string(),
                     key_char: Some(ch.to_string()),
                 };
-                with_main(cx, |window, cx| {
+                with_window(cx, |window, cx| {
                     window.dispatch_keystroke(keystroke, cx);
                 });
                 pause(cx, 12).await;
@@ -390,19 +399,17 @@ async fn run(command: &str, pointer: &mut Point<Pixels>, cx: &mut AsyncApp) {
         }
         "size" => {
             let to = size(px(number(0)), px(number(1)));
-            with_main(cx, |window, _| window.resize(to));
+            with_window(cx, |window, _| window.resize(to));
         }
         "windows" => {
             let count = cx.update(|cx| cx.windows().len()).unwrap_or(0);
             eprintln!("enki debug: {count} open");
         }
-        "park" => with_main(cx, |window, _| native::park_window(window)),
+        "park" => with_window(cx, |window, _| native::park_window(window)),
         "mini" => {
             cx.update(crate::toggle_mini_window).ok();
-            if quiet() {
-                with_mini(cx, |window, _| native::park_window(window));
-            }
         }
+        "at" => AT_MINI.store(rest == "mini", Ordering::Relaxed),
         "elapsed" => {
             let seconds = number(0) as u64;
             cx.update(|cx| {
@@ -414,12 +421,11 @@ async fn run(command: &str, pointer: &mut Point<Pixels>, cx: &mut AsyncApp) {
             if unseen() {
                 // The last frame of a window nobody sees only reaches the
                 // screen when another one follows.
-                with_main(cx, |window, _| window.refresh());
+                with_window(cx, |window, _| window.refresh());
                 pause(cx, 60).await;
             }
-            with_main(cx, |window, _| shoot(window, rest));
+            with_window(cx, |window, _| shoot(window, rest));
         }
-        "shotmini" => with_mini(cx, |window, _| shoot(window, rest)),
         "rec" => {
             let mut words = rest.split_whitespace();
             let dir = words.next().unwrap_or_default().to_string();
@@ -435,7 +441,7 @@ async fn run(command: &str, pointer: &mut Point<Pixels>, cx: &mut AsyncApp) {
 
 async fn film(cx: &mut AsyncApp, dir: &str, fps: f32, ms: f32) {
     let mut window = None;
-    with_main(cx, |main, _| window = native::window_number(main));
+    with_window(cx, |main, _| window = native::window_number(main));
     let Some(window) = window else {
         eprintln!("enki debug: can't film here");
         return;

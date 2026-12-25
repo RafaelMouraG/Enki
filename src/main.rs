@@ -130,9 +130,13 @@ fn open_main_window(cx: &mut App) -> Option<WindowHandle<RootView>> {
     Some(handle)
 }
 
+/// The window, unless it was closed.
+fn still_open<V: 'static>(window: Option<WindowHandle<V>>, cx: &App) -> Option<WindowHandle<V>> {
+    window.filter(|window| cx.windows().contains(&(*window).into()))
+}
+
 pub fn show_main_window(cx: &mut App) {
-    let main = cx.global::<Windows>().main;
-    match main.filter(|main| cx.windows().contains(&(*main).into())) {
+    match still_open(cx.global::<Windows>().main, cx) {
         // Later: a shortcut gets here while its own window is busy with the key,
         // and a busy window can't be reached.
         Some(main) => cx.defer(move |cx| {
@@ -142,7 +146,9 @@ pub fn show_main_window(cx: &mut App) {
             open_main_window(cx);
         }
     }
-    cx.activate(true);
+    if takes_focus() {
+        cx.activate(true);
+    }
 }
 
 fn open_mini_window(cx: &mut App, previous_bounds: Option<WindowBounds>) {
@@ -200,37 +206,36 @@ fn open_mini_window(cx: &mut App, previous_bounds: Option<WindowBounds>) {
     }
 }
 
+/// Closes the mini window and tells where it was.
+fn close_mini_window(mini: WindowHandle<MiniView>, cx: &mut App) -> Option<WindowBounds> {
+    mini.update(cx, |_, window, _| {
+        let bounds = window.window_bounds();
+        native::glass_cleanup(window);
+        window.remove_window();
+        bounds
+    })
+    .ok()
+}
+
 pub fn toggle_mini_window(cx: &mut App) {
-    if let Some(handle) = cx.global_mut::<Windows>().mini.take() {
-        if handle
-            .update(cx, |_, window, _| {
-                native::glass_cleanup(window);
-                window.remove_window();
-            })
-            .is_ok()
-        {
-            return;
+    // Later: the mini window's own button and shortcut get here while it's busy with
+    // them. Taking a busy window for a closed one opened another every time.
+    cx.defer(|cx| match still_open(cx.global::<Windows>().mini, cx) {
+        Some(mini) => {
+            close_mini_window(mini, cx);
         }
-    }
-    open_mini_window(cx, None);
+        None => open_mini_window(cx, None),
+    });
 }
 
 /// Recreates the mini window if currently open so changes like `mini_on_top`
 /// (which maps to `WindowKind`) take effect immediately.
 pub fn sync_mini_window(cx: &mut App) {
-    let Some(handle) = cx.global_mut::<Windows>().mini.take() else {
+    let Some(mini) = still_open(cx.global::<Windows>().mini, cx) else {
         return;
     };
-    let mut previous_bounds = None;
-    let was_open = handle
-        .update(cx, |_, window, _| {
-            previous_bounds = Some(window.window_bounds());
-            native::glass_cleanup(window);
-            window.remove_window();
-        })
-        .is_ok();
-    if was_open {
-        open_mini_window(cx, previous_bounds);
+    if let Some(bounds) = close_mini_window(mini, cx) {
+        open_mini_window(cx, Some(bounds));
     }
 }
 

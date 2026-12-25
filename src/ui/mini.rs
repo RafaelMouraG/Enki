@@ -148,8 +148,8 @@ impl Render for MiniView {
             .flex()
             .items_center()
             .justify_center()
-            .size(px(if wet { 42. } else { 48. }))
-            .rounded_full()
+            .size(px(if wet { 44. } else { 48. }))
+            .map(|d| if wet { d.rounded(radius::of(44.)) } else { d.rounded_full() })
             .flex_none()
             .cursor_pointer()
             .on_hover(toggle_track.on_hover())
@@ -161,8 +161,8 @@ impl Render for MiniView {
                 let lift = Some(toggle_track.lift());
                 if wet {
                     // The water shows the progress.
-                    let cut = Cut::Control;
-                    return d.child(glass::pane("mini-toggle", px(21.), cut, lift, &theme));
+                    let (cut, corners) = (Cut::Control, radius::of(44.));
+                    return d.child(glass::pane("mini-toggle", corners, cut, lift, &theme));
                 }
                 let progress = ring(progress, px(48.), px(4.), ring_track, color);
                 d.child(glass::knob(px(24.), true, lift, &theme))
@@ -237,7 +237,7 @@ impl Render for MiniView {
                 .rounded(CAPSULE)
         });
 
-        let corners = if wet { CAPSULE } else { radius::LG };
+        let corners = if wet { CAPSULE } else { radius::CARD };
         div()
             .id("mini")
             .key_context("Enki")
@@ -256,7 +256,7 @@ impl Render for MiniView {
                     let bare = picture.is_none() && !scene::has_own_layer();
                     d.when(bare, |d| d.bg(theme.window_bg)).children(picture)
                 } else if theme.native_glass {
-                    d.child(glass::sheet("mini", radius::LG, &theme))
+                    d.child(glass::sheet("mini", radius::CARD, &theme))
                 } else {
                     d.bg(theme.window_bg)
                 }

@@ -26,6 +26,19 @@ pub fn from_linear(color: [f32; 3]) -> Hsla {
     Rgba { r, g, b, a: 1.0 }.into()
 }
 
+/// The scene's colors reach the screen as they are, and the screens of Macs show more
+/// saturated ones than sRGB has. GPUI's are converted, so this is what looks the same
+/// there. All linear.
+pub fn as_on_screen([r, g, b]: [f32; 3]) -> [f32; 3] {
+    // From Display P3 to sRGB. What's left out of it is as close as it gets.
+    [
+        1.2249 * r - 0.2249 * g,
+        1.0421 * g - 0.0421 * r,
+        1.0983 * b - 0.0196 * r - 0.0786 * g,
+    ]
+    .map(|c| c.max(0.))
+}
+
 pub fn linear_to_srgb(c: f32) -> f32 {
     if c <= 0.003_130_8 {
         c * 12.92
@@ -85,10 +98,6 @@ impl Oklch {
         rgb.map(|v| v.clamp(0.0, 1.0))
     }
 
-    pub fn hsla(self) -> Hsla {
-        from_linear(self.linear())
-    }
-
     pub fn turn(self, degrees: f32) -> Self {
         Self {
             h: (self.h + degrees).rem_euclid(360.0),
@@ -123,7 +132,7 @@ mod tests {
     fn round_trips_through_oklch() {
         for hex in [0x5b9cf0, 0xf2c14e, 0x6fd38a, 0x14181d, 0xffffff, 0x000000] {
             let from: Rgba = rgb(hex);
-            let back = Oklch::from(from).hsla().to_rgb();
+            let back = from_linear(Oklch::from(from).linear()).to_rgb();
             for (a, b) in [(from.r, back.r), (from.g, back.g), (from.b, back.b)] {
                 assert!((a - b).abs() < 0.004, "{hex:06x}: {from:?} vs {back:?}");
             }
@@ -141,7 +150,7 @@ mod tests {
     #[test]
     fn out_of_gamut_colors_keep_lightness_and_hue() {
         let vivid = Oklch::new(0.7, 0.37, 150.0);
-        let shown = Oklch::from(vivid.hsla());
+        let shown = Oklch::from(from_linear(vivid.linear()));
         assert!((shown.l - 0.7).abs() < 0.01, "{shown:?}");
         assert!((shown.h - 150.0).abs() < 1.5, "{shown:?}");
         assert!(shown.c < vivid.c);

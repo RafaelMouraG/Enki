@@ -118,6 +118,10 @@ mod fallback {
         None
     }
 
+    pub fn refresh_rate(_: &Window) -> Option<f32> {
+        None
+    }
+
     #[cfg(debug_assertions)]
     pub fn window_number(_: &Window) -> Option<u32> {
         None
@@ -1151,6 +1155,28 @@ mod mac {
             let scene = hosts.get(&(gpui as usize))?.scene.as_ref()?;
             Some(SceneLayer(scene.layer as usize))
         })
+    }
+
+    /// How many frames a second the display with this window can show, since macOS 12.
+    pub fn refresh_rate(window: &Window) -> Option<f32> {
+        let gpui = gpui_view(window)?;
+        unsafe {
+            let window: Id = msg_send![gpui, window];
+            if window.is_null() {
+                return None;
+            }
+            let screen: Id = msg_send![window, screen];
+            if screen.is_null() {
+                return None;
+            }
+            let rate = sel!(maximumFramesPerSecond);
+            let knows: BOOL = msg_send![screen, respondsToSelector: rate];
+            if knows == NO {
+                return None;
+            }
+            let fps: isize = msg_send![screen, maximumFramesPerSecond];
+            (fps > 0).then_some(fps as f32)
+        }
     }
 
     /// Whether the window showing this layer is on screen.

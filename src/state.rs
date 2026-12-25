@@ -15,7 +15,7 @@ use gpui::{
 };
 
 use crate::{
-    media::{MediaCommand, MediaWatcher, NowPlaying},
+    media::{self, MediaCommand, MediaWatcher, NowPlaying, Playing},
     notify,
     scene::{self, Clock, ClockState, Wall},
     settings::Settings,
@@ -223,7 +223,11 @@ pub struct Enki {
     pub wallpaper: Option<Wallpaper>,
     /// Current decoded frame for GPUI-rendered video wallpapers (Linux / fallback).
     pub video_frame: Option<Arc<RenderImage>>,
-    pub now_playing: Option<NowPlaying>,
+    pub playing: Option<Playing>,
+    /// The main colors of its cover, and which one they are from.
+    pub song_colors: Option<[Rgba; 2]>,
+    song_art: Option<PathBuf>,
+    song_job: Option<Task<()>>,
     pub system_dark: bool,
     pub error: Option<String>,
     /// Phases that ran to their end since the app opened; windows compare it to
@@ -231,6 +235,8 @@ pub struct Enki {
     pub finished_phases: u32,
     /// The time left as the windows last showed it.
     shown_clock: String,
+    /// How many seconds into the song they last showed.
+    shown_song: u32,
     /// Wall-clock start of the phase currently on the clock, for the history.
     phase_started_at: Option<i64>,
     media: MediaWatcher,
@@ -291,11 +297,15 @@ impl Enki {
             page: Page::Timer,
             wallpaper: None,
             video_frame: None,
-            now_playing: None,
+            playing: None,
+            song_colors: None,
+            song_art: None,
+            song_job: None,
             system_dark: is_dark(cx.window_appearance()),
             error,
             finished_phases: 0,
             shown_clock: String::new(),
+            shown_song: 0,
             phase_started_at: None,
             media,
             listen_tracker: ListenTracker::default(),
@@ -325,7 +335,15 @@ impl Enki {
             .as_ref()
             .is_some_and(Wallpaper::is_native_video);
         let scene = self.settings.water && scene::usable();
-        Theme::build(&self.settings, self.system_dark, tint, has_native_video, scene)
+        let resting = self.timer.phase().is_break();
+        Theme::build(&self.settings, self.system_dark, tint, has_native_video, scene, resting)
+    }
+
+    /// What's lit has the color of the water, which changes along with the phase.
+    fn follow_phase(&self, cx: &mut App) {
+        if Theme::get(cx).resting != self.timer.phase().is_break() {
+            self.apply_theme(cx);
+        }
     }
 
     pub fn apply_theme(&self, cx: &mut App) {
@@ -362,7 +380,7 @@ impl Enki {
             self.media.set_enabled(s.now_playing);
             if !s.now_playing {
                 self.flush_listen();
-                self.now_playing = None;
+                self.playing = None;
                 self.media_paused_by_enki = false;
             }
         }
@@ -590,6 +608,7 @@ impl Enki {
             }
         }
         self.phase_started_at = None;
+        self.follow_phase(cx);
         self.sync_tray();
         cx.notify();
     }
@@ -613,6 +632,7 @@ impl Enki {
         }
         self.timer.select_phase(phase);
         self.phase_started_at = None;
+        self.follow_phase(cx);
         self.sync_tray();
         cx.notify();
     }
@@ -640,6 +660,7 @@ impl Enki {
                 self.resume_media_for_focus(cx);
             }
             self.announce(finished);
+            self.follow_phase(cx);
             cx.notify();
         } else if self.timer.is_running() {
             // Nothing on screen changes between seconds.
@@ -656,16 +677,27 @@ impl Enki {
             cx.notify();
         }
 
-        let playing = self.media.current();
-        if playing != self.now_playing {
-            self.now_playing = playing;
+        let news = self.media.news();
+        if let Some(news) = news.filter(|news| !media::same(&self.playing, news, now)) {
+            self.playing = news;
+            self.read_cover(cx);
             cx.notify();
+        }
+        // The scene shows the song going on by itself. Without it that's up to the
+        // interface.
+        let playhead = self.playing.as_ref().and_then(|playing| playing.playhead);
+        let at = playhead.map_or(0, |playhead| playhead.seconds(now) as u32);
+        if at != self.shown_song {
+            self.shown_song = at;
+            if !Theme::get(cx).bends_glass() {
+                cx.notify();
+            }
         }
 
         if self.settings.now_playing && self.settings.track_music {
             let in_focus = self.timer.is_running() && self.timer.phase() == Phase::Focus;
             if let Some(listen) = self.listen_tracker.observe(
-                self.now_playing.as_ref(),
+                self.playing.as_ref().map(|playing| &playing.song),
                 in_focus,
                 now,
                 crate::store::now(),
@@ -1014,19 +1046,47 @@ impl Enki {
         }
     }
 
-    pub fn media(&mut self, cmd: MediaCommand, cx: &mut Context<Self>) {
-        self.media.send(cmd);
-        // Optimistic flip so the button reacts before the next poll.
-        if let (MediaCommand::PlayPause, Some(np)) = (cmd, self.now_playing.as_mut()) {
-            np.playing = !np.playing;
+    pub fn media(&mut self, command: MediaCommand, cx: &mut Context<Self>) {
+        self.media.send(command);
+        // Shows what will come of it before the player tells.
+        if let Some(playing) = &mut self.playing {
+            playing.after(command, Instant::now());
             cx.notify();
         }
     }
 
+    /// Finds out what color the song is.
+    fn read_cover(&mut self, cx: &mut Context<Self>) {
+        let art = self.playing.as_ref().and_then(|playing| playing.song.art.clone());
+        if art == self.song_art {
+            return;
+        }
+        self.song_art.clone_from(&art);
+        let Some(path) = art else {
+            self.song_job = None;
+            self.song_colors = None;
+            return;
+        };
+        let read = cx.background_executor().spawn(async move {
+            let picture = wallpaper::open_image(&path).ok()?;
+            Some(wallpaper::main_colors(&picture))
+        });
+        self.song_job = Some(cx.spawn(async move |this, cx| {
+            let colors = read.await;
+            this.update(cx, |this, cx| {
+                this.song_colors = colors;
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn music_plays(&self) -> Option<bool> {
+        self.playing.as_ref().map(|playing| playing.song.playing)
+    }
+
     fn pause_media_for_break(&mut self, cx: &mut Context<Self>) {
-        if self.settings.auto_pause_media
-            && self.now_playing.as_ref().is_some_and(|np| np.playing)
-        {
+        if self.settings.auto_pause_media && self.music_plays() == Some(true) {
             self.media(MediaCommand::PlayPause, cx);
             self.media_paused_by_enki = true;
         }
@@ -1037,7 +1097,7 @@ impl Enki {
             return;
         }
         self.media_paused_by_enki = false;
-        if self.now_playing.as_ref().is_some_and(|np| !np.playing) {
+        if self.music_plays() == Some(false) {
             self.media(MediaCommand::PlayPause, cx);
         }
     }

@@ -245,7 +245,7 @@ pub fn pond(
     let (moving, hovered, tip) = state.update(cx, |pond, _| {
         pond.resize(cols);
         let moving = pond.advance(Instant::now(), theme.reduce_motion);
-        let tip = pond.tip.render(grid_w + LABELS_W, theme);
+        let tip = pond.tip.render(grid_w + LABELS_W, theme, window);
         (moving, pond.hovered, tip)
     });
     if moving {

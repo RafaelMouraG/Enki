@@ -6,6 +6,7 @@ mod gauge;
 pub mod glass;
 mod menu;
 pub mod mini;
+mod name;
 mod nav;
 mod pill;
 mod player;
@@ -14,6 +15,7 @@ pub mod ring;
 pub mod root;
 mod settings_page;
 mod stats_page;
+mod tabs;
 mod tasks_page;
 pub mod text_input;
 mod timer_page;
@@ -25,7 +27,8 @@ mod week;
 mod wrapped_page;
 
 use gpui::{
-    div, prelude::*, px, AnyElement, App, ClickEvent, Context, Div, Entity, ScrollHandle, Window,
+    div, prelude::*, px, AnyElement, App, ClickEvent, Context, Div, Entity, Font, Hsla,
+    ScrollHandle, ShapedLine, SharedString, TextRun, Window,
 };
 
 use crate::state::Enki;
@@ -116,6 +119,26 @@ pub fn scrolling(id: &'static str, room: &Room, scroll: &ScrollHandle, contents:
 
 pub fn lerp(from: f32, to: f32, t: f32) -> f32 {
     from + (to - from) * t
+}
+
+/// A line of text, to know how wide it is or to paint it by hand.
+fn shaped(
+    text: impl Into<SharedString>,
+    size: f32,
+    font: Font,
+    color: Hsla,
+    window: &Window,
+) -> ShapedLine {
+    let text = text.into();
+    let run = TextRun {
+        len: text.len(),
+        font,
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window.text_system().shape_line(text, px(size), &[run], None)
 }
 
 /// Click handler that runs `f` against the shared model.

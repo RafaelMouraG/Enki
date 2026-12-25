@@ -1,4 +1,4 @@
-//! "Now playing" for the sidebar card.
+//! What's playing, and where in the song it is.
 //!
 //! Talks to the local player instead of the Spotify Web API, so there is no
 //! login and it works on free accounts: AppleScript on macOS (Spotify with
@@ -13,7 +13,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc, Mutex, OnceLock,
     },
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -26,105 +26,281 @@ pub struct NowPlaying {
     pub art: Option<PathBuf>,
 }
 
+/// Where in a song it is. Goes on by itself from when the player told.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Playhead {
+    /// How far into the song it was then, in seconds.
+    seconds: f32,
+    then: Instant,
+    playing: bool,
+    /// How long the song is, in seconds.
+    pub length: f32,
+}
+
+impl Playhead {
+    /// Players tell when they were asked, and not to the millisecond.
+    const LEEWAY: f32 = 0.75;
+
+    pub fn new(seconds: f32, length: f32, playing: bool, then: Instant) -> Self {
+        Self {
+            seconds: seconds.clamp(0., length),
+            then,
+            playing,
+            length,
+        }
+    }
+
+    pub fn seconds(&self, now: Instant) -> f32 {
+        let since = now.saturating_duration_since(self.then).as_secs_f32();
+        (self.seconds + if self.playing { since } else { 0. }).min(self.length)
+    }
+
+    /// How much of the song is over, 0..=1.
+    pub fn share(&self, now: Instant) -> f32 {
+        self.seconds(now) / self.length
+    }
+
+    /// The same song after a command.
+    fn after(&self, command: MediaCommand, now: Instant) -> Self {
+        let (seconds, playing) = match command {
+            MediaCommand::PlayPause => (self.seconds(now), !self.playing),
+            MediaCommand::Seek(to) => (to, self.playing),
+            // Whichever it will be starts there.
+            MediaCommand::Next | MediaCommand::Previous => (0., true),
+        };
+        Self::new(seconds, self.length, playing, now)
+    }
+
+    /// Says the same, as far as anyone can tell.
+    fn agrees(&self, other: &Self, now: Instant) -> bool {
+        self.playing == other.playing
+            && (self.length - other.length).abs() < Self::LEEWAY
+            && (self.seconds(now) - other.seconds(now)).abs() < Self::LEEWAY
+    }
+}
+
+/// A song in a player.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Playing {
+    pub song: NowPlaying,
+    /// Not every player tells.
+    pub playhead: Option<Playhead>,
+}
+
+impl Playing {
+    /// The same song, going on just as it was.
+    fn agrees(&self, other: &Self, now: Instant) -> bool {
+        self.song == other.song
+            && match (&self.playhead, &other.playhead) {
+                (Some(one), Some(other)) => one.agrees(other, now),
+                (one, other) => one.is_none() && other.is_none(),
+            }
+    }
+
+    /// What it will be once the player has done this.
+    pub fn after(&mut self, command: MediaCommand, now: Instant) {
+        if matches!(command, MediaCommand::PlayPause) {
+            self.song.playing = !self.song.playing;
+        }
+        self.playhead = self.playhead.map(|playhead| playhead.after(command, now));
+    }
+}
+
+/// Nothing worth showing changed from one time to the other.
+pub fn same(before: &Option<Playing>, after: &Option<Playing>, now: Instant) -> bool {
+    match (before, after) {
+        (Some(before), Some(after)) => before.agrees(after, now),
+        (before, after) => before.is_none() && after.is_none(),
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum MediaCommand {
     PlayPause,
     Next,
     Previous,
+    /// To this many seconds from the start.
+    Seek(f32),
+}
+
+/// What a player says when it's asked.
+struct Report {
+    song: NowPlaying,
+    /// Where to get the cover.
+    art: Option<String>,
+    /// How far into the song it is and how long that is, in seconds.
+    place: Option<(f32, f32)>,
+}
+
+impl Report {
+    /// With the cover from a local file.
+    fn read(mut self, then: Instant) -> Playing {
+        if let Some(url) = self.art {
+            self.song.art = cache_art(&url);
+        }
+        let playing = self.song.playing;
+        let place = self.place.filter(|(_, length)| *length >= 1.);
+        let playhead = place.map(|(at, length)| Playhead::new(at, length, playing, then));
+        Playing {
+            song: self.song,
+            playhead,
+        }
+    }
+}
+
+/// What the interface and the thread that asks the player share.
+#[derive(Default)]
+struct Desk {
+    playing: Option<Playing>,
+    /// Commands sent so far, and how many of them `playing` counts with.
+    sent: u32,
+    done: u32,
 }
 
 /// Polls the player on a background thread.
 pub struct MediaWatcher {
-    current: Arc<Mutex<Option<NowPlaying>>>,
+    desk: Arc<Mutex<Desk>>,
     enabled: Arc<AtomicBool>,
     commands: mpsc::Sender<MediaCommand>,
+    /// These stand in for a real player.
+    pretended: Vec<Playing>,
 }
 
 const POLL_EVERY: Duration = Duration::from_millis(1500);
+/// After a command: what it does takes players a moment. This often, and at most this
+/// many times until it has to have happened.
+const POLL_SOON: Duration = Duration::from_millis(600);
+const PATIENCE: u32 = 3;
 
-/// `ENKI_DEBUG_PLAYING="title|artist|cover.png"` stands in for a real player.
-fn pretended() -> Option<NowPlaying> {
-    if !cfg!(debug_assertions) {
-        return None;
-    }
-    let spec = std::env::var("ENKI_DEBUG_PLAYING").ok()?;
-    let mut parts = spec.split('|');
-    Some(NowPlaying {
-        player: "debug".into(),
-        title: parts.next()?.into(),
-        artist: parts.next().unwrap_or_default().into(),
-        playing: true,
-        art: parts.next().map(PathBuf::from),
-    })
+/// `ENKI_DEBUG_PLAYING="title|artist|cover.png|seconds|length"` stands in for a real
+/// player, with everything after the title left out at will. After a `;` comes the
+/// next song.
+fn pretended() -> Vec<Playing> {
+    let spec = std::env::var("ENKI_DEBUG_PLAYING").ok();
+    let Some(spec) = spec.filter(|_| cfg!(debug_assertions)) else {
+        return Vec::new();
+    };
+    let song = |spec: &str| {
+        let mut parts = spec.split('|').filter(|part| !part.is_empty());
+        let song = NowPlaying {
+            player: "debug".into(),
+            title: parts.next().unwrap_or_default().into(),
+            artist: parts.next().unwrap_or_default().into(),
+            playing: true,
+            art: parts.next().map(PathBuf::from),
+        };
+        let mut number = || parts.next()?.parse::<f32>().ok();
+        let place = number().zip(number());
+        Report {
+            song,
+            art: None,
+            place,
+        }
+        .read(Instant::now())
+    };
+    spec.split(';').map(song).collect()
 }
 
 impl MediaWatcher {
     pub fn spawn(enabled: bool) -> Self {
         let pretended = pretended();
-        let pretending = pretended.is_some();
-        let current = Arc::new(Mutex::new(pretended));
+        let desk = Arc::new(Mutex::new(Desk {
+            playing: pretended.first().cloned(),
+            ..Desk::default()
+        }));
         let enabled = Arc::new(AtomicBool::new(enabled));
         let (tx, rx) = mpsc::channel::<MediaCommand>();
-        if !pretending {
-            let current = current.clone();
-            let enabled = enabled.clone();
+        if pretended.is_empty() {
+            let (desk, enabled) = (desk.clone(), enabled.clone());
             std::thread::Builder::new()
                 .name("enki-media".into())
-                .spawn(move || {
-                    // A unit struct on macOS, stateful on Linux.
-                    #[allow(clippy::default_constructed_unit_structs)]
-                    let mut backend = backend::Backend::default();
-                    loop {
-                        // Wake up early when a command arrives so the card reacts instantly.
-                        match rx.recv_timeout(POLL_EVERY) {
-                            Ok(cmd) => {
-                                if let Err(err) = backend.command(cmd) {
-                                    eprintln!("enki: media command failed: {err}");
-                                }
-                                std::thread::sleep(Duration::from_millis(150));
-                            }
-                            Err(mpsc::RecvTimeoutError::Timeout) => {}
-                            Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                        }
-                        let next = if enabled.load(Ordering::Relaxed) {
-                            backend.poll().ok().flatten().map(with_cached_art)
-                        } else {
-                            None
-                        };
-                        *current.lock().unwrap() = next;
-                    }
-                })
+                .spawn(move || watch(&desk, &enabled, &rx))
                 .expect("spawning media thread");
         }
         Self {
-            current,
+            desk,
             enabled,
             commands: tx,
+            pretended,
         }
     }
 
-    pub fn current(&self) -> Option<NowPlaying> {
-        self.current.lock().unwrap().clone()
+    /// What's playing, unless the player is still busy with a command: until then it
+    /// would only tell how things were.
+    pub fn news(&self) -> Option<Option<Playing>> {
+        let desk = self.desk.lock().unwrap();
+        (desk.sent == desk.done).then(|| desk.playing.clone())
     }
 
     pub fn set_enabled(&self, enabled: bool) {
         self.enabled.store(enabled, Ordering::Relaxed);
         if !enabled {
-            *self.current.lock().unwrap() = None;
+            self.desk.lock().unwrap().playing = None;
         }
     }
 
-    pub fn send(&self, cmd: MediaCommand) {
-        let _ = self.commands.send(cmd);
+    pub fn send(&self, command: MediaCommand) {
+        let mut desk = self.desk.lock().unwrap();
+        if self.pretended.is_empty() {
+            desk.sent += 1;
+            let _ = self.commands.send(command);
+        } else if let Some(playing) = &mut desk.playing {
+            let now = Instant::now();
+            playing.after(command, now);
+            let all = &self.pretended;
+            let at = all.iter().position(|one| one.song.title == playing.song.title);
+            let to = match command {
+                MediaCommand::Next => at.unwrap_or(0) + 1,
+                MediaCommand::Previous => at.unwrap_or(0) + all.len() - 1,
+                _ => return,
+            };
+            *playing = all[to % all.len()].clone();
+            playing.playhead = playing.playhead.map(|playhead| playhead.after(command, now));
+        }
     }
 }
 
-/// Backends report the art as a URL; swap it for a cached local file.
-fn with_cached_art(mut np: (NowPlaying, Option<String>)) -> NowPlaying {
-    if let Some(url) = np.1.take() {
-        np.0.art = cache_art(&url);
+/// Asks the player how things are every now and then, and passes commands on.
+fn watch(desk: &Mutex<Desk>, enabled: &AtomicBool, commands: &mpsc::Receiver<MediaCommand>) {
+    // A unit struct on macOS, stateful on Linux.
+    #[allow(clippy::default_constructed_unit_structs)]
+    let mut backend = backend::Backend::default();
+    let mut done = 0;
+    let mut patience = 0;
+    loop {
+        let pause = if patience > 0 { POLL_SOON } else { POLL_EVERY };
+        // Wakes up early when a command arrives so the player reacts at once.
+        match commands.recv_timeout(pause) {
+            Ok(first) => {
+                for command in std::iter::once(first).chain(commands.try_iter()) {
+                    if let Err(err) = backend.command(command) {
+                        eprintln!("enki: media command failed: {err}");
+                    }
+                    done += 1;
+                }
+                std::thread::sleep(Duration::from_millis(150));
+                patience = PATIENCE;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => patience = patience.saturating_sub(1),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+        let playing = if enabled.load(Ordering::Relaxed) {
+            let asked = Instant::now();
+            let report = backend.poll().ok().flatten();
+            // It told somewhere in between.
+            let then = asked + asked.elapsed() / 2;
+            report.map(|report| report.read(then))
+        } else {
+            None
+        };
+        let mut desk = desk.lock().unwrap();
+        if desk.done != done && patience > 0 && same(&desk.playing, &playing, Instant::now()) {
+            // It didn't get to it yet.
+            continue;
+        }
+        desk.playing = playing;
+        desk.done = done;
     }
-    np.0
 }
 
 const MAX_ART_CACHE_FILES: usize = 100;
@@ -200,7 +376,7 @@ fn cache_art(url: &str) -> Option<PathBuf> {
 
 #[cfg(target_os = "macos")]
 mod backend {
-    use super::{MediaCommand, NowPlaying};
+    use super::{MediaCommand, NowPlaying, Report};
     use anyhow::{bail, Result};
     use std::process::Command;
 
@@ -238,17 +414,24 @@ mod backend {
         active: Option<MacPlayer>,
     }
 
+    // Times are whole milliseconds: how numbers print depends on the language.
     const SPOTIFY_QUERY: &str = r#"tell application "Spotify"
     if player state is stopped then return ""
     set t to current track
-    return (player state as string) & linefeed & (name of t) & linefeed & (artist of t) & linefeed & (artwork url of t)
+    set p to player position
+    return (player state as string) & linefeed & (name of t) & linefeed & (artist of t) & linefeed & (artwork url of t) & linefeed & ((p * 1000) div 1) & linefeed & (duration of t)
 end tell"#;
 
+    /// A radio has no position. There's no address for its covers.
     const MUSIC_QUERY: &str = r#"tell application "Music"
     if player state is stopped then return ""
     try
         set t to current track
-        return (player state as string) & linefeed & (name of t) & linefeed & (artist of t)
+        set {p, d} to {0, 0}
+        try
+            set {p, d} to {player position * 1, (duration of t) * 1}
+        end try
+        return (player state as string) & linefeed & (name of t) & linefeed & (artist of t) & linefeed & linefeed & ((p * 1000) div 1) & linefeed & ((d * 1000) div 1)
     on error
         return ""
     end try
@@ -264,7 +447,7 @@ end tell"#;
                 .is_ok_and(|o| o.status.success())
         }
 
-        fn poll_player(player: MacPlayer) -> Result<Option<(NowPlaying, Option<String>)>> {
+        fn poll_player(player: MacPlayer) -> Result<Option<Report>> {
             if !Self::is_running(player.process_name()) {
                 return Ok(None);
             }
@@ -280,16 +463,16 @@ end tell"#;
             ))
         }
 
-        pub fn poll(&mut self) -> Result<Option<(NowPlaying, Option<String>)>> {
+        pub fn poll(&mut self) -> Result<Option<Report>> {
             let spotify = Self::poll_player(MacPlayer::Spotify);
-            if let Ok(Some(np)) = spotify {
+            if let Ok(Some(report)) = spotify {
                 self.active = Some(MacPlayer::Spotify);
-                return Ok(Some(np));
+                return Ok(Some(report));
             }
             let music = Self::poll_player(MacPlayer::Music);
-            if let Ok(Some(np)) = music {
+            if let Ok(Some(report)) = music {
                 self.active = Some(MacPlayer::Music);
-                return Ok(Some(np));
+                return Ok(Some(report));
             }
             self.active = None;
             spotify.and(music)
@@ -311,9 +494,13 @@ end tell"#;
                 return Ok(());
             };
             let verb = match cmd {
-                MediaCommand::PlayPause => "playpause",
-                MediaCommand::Next => "next track",
-                MediaCommand::Previous => "previous track",
+                MediaCommand::PlayPause => "playpause".to_string(),
+                MediaCommand::Next => "next track".to_string(),
+                MediaCommand::Previous => "previous track".to_string(),
+                MediaCommand::Seek(seconds) => {
+                    let ms = (seconds.max(0.) * 1000.).round() as i64;
+                    format!("set player position to ({ms} / 1000)")
+                }
             };
             Command::new("osascript")
                 .args([
@@ -325,7 +512,7 @@ end tell"#;
         }
     }
 
-    pub(super) fn parse(player: &str, out: &str) -> Option<(NowPlaying, Option<String>)> {
+    pub(super) fn parse(player: &str, out: &str) -> Option<Report> {
         let mut lines = out.trim_end_matches('\n').split('\n');
         let state = lines.next()?.trim();
         if state.is_empty() || state.eq_ignore_ascii_case("stopped") {
@@ -338,8 +525,10 @@ end tell"#;
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(String::from);
-        Some((
-            NowPlaying {
+        let mut seconds = || Some(lines.next()?.trim().parse::<f32>().ok()? / 1000.);
+        let place = seconds().zip(seconds());
+        Some(Report {
+            song: NowPlaying {
                 player: player.into(),
                 title,
                 artist,
@@ -347,18 +536,19 @@ end tell"#;
                 art: None,
             },
             art,
-        ))
+            place,
+        })
     }
 }
 
 #[cfg(target_os = "linux")]
 mod backend {
-    use super::{MediaCommand, NowPlaying};
+    use super::{MediaCommand, NowPlaying, Report};
     use anyhow::{Context as _, Result};
     use std::collections::HashMap;
     use zbus::{
         blocking::{fdo::DBusProxy, Connection, Proxy},
-        zvariant::OwnedValue,
+        zvariant::{ObjectPath, OwnedValue, Value},
     };
 
     const PREFIX: &str = "org.mpris.MediaPlayer2.";
@@ -397,7 +587,7 @@ mod backend {
             Ok(Some(proxy))
         }
 
-        pub fn poll(&mut self) -> Result<Option<(NowPlaying, Option<String>)>> {
+        pub fn poll(&mut self) -> Result<Option<Report>> {
             let result = self.poll_inner();
             if result.is_err() {
                 // The bus may have gone away (session restart); reconnect next time.
@@ -406,7 +596,7 @@ mod backend {
             result
         }
 
-        fn poll_inner(&mut self) -> Result<Option<(NowPlaying, Option<String>)>> {
+        fn poll_inner(&mut self) -> Result<Option<Report>> {
             let Some(proxy) = self.player()? else {
                 return Ok(None);
             };
@@ -435,16 +625,21 @@ mod backend {
             if let Some(first) = player_name.get_mut(0..1) {
                 first.make_ascii_uppercase();
             }
-            Ok(Some((
-                NowPlaying {
+            // Both in microseconds. The proxy is new, so it asks for the position.
+            let at = proxy.get_property::<i64>("Position").ok();
+            let length = meta.get("mpris:length").and_then(|v| whole(v));
+            let place = at.zip(length).map(|(at, length)| (at as f32 / 1e6, length as f32 / 1e6));
+            Ok(Some(Report {
+                song: NowPlaying {
                     player: player_name,
                     title: text("xesam:title").unwrap_or_default(),
                     artist,
                     playing: status == "Playing",
                     art: None,
                 },
-                text("mpris:artUrl"),
-            )))
+                art: text("mpris:artUrl"),
+                place,
+            }))
         }
 
         pub fn command(&mut self, cmd: MediaCommand) -> Result<()> {
@@ -455,22 +650,70 @@ mod backend {
                 MediaCommand::PlayPause => "PlayPause",
                 MediaCommand::Next => "Next",
                 MediaCommand::Previous => "Previous",
+                MediaCommand::Seek(seconds) => {
+                    let meta: HashMap<String, OwnedValue> = proxy.get_property("Metadata")?;
+                    let track = meta.get("mpris:trackid").context("a song without an id")?;
+                    let to = (f64::from(seconds.max(0.)) * 1e6) as i64;
+                    proxy.call_method("SetPosition", &(path(track)?, to))?;
+                    return Ok(());
+                }
             };
             proxy.call_method(method, &())?;
             Ok(())
+        }
+    }
+
+    /// Players don't agree on what kind of number a length is.
+    fn whole(value: &Value) -> Option<i64> {
+        match value {
+            Value::I64(n) => Some(*n),
+            Value::U64(n) => i64::try_from(*n).ok(),
+            Value::I32(n) => Some(i64::from(*n)),
+            Value::U32(n) => Some(i64::from(*n)),
+            Value::F64(n) => Some(*n as i64),
+            Value::Value(inner) => whole(inner),
+            _ => None,
+        }
+    }
+
+    /// Nor on whether an id is a path or just looks like one.
+    fn path<'a>(value: &'a Value<'a>) -> Result<ObjectPath<'a>> {
+        match value {
+            Value::ObjectPath(path) => Ok(path.as_ref()),
+            Value::Str(path) => Ok(ObjectPath::try_from(path.as_str())?),
+            Value::Value(inner) => path(inner),
+            _ => anyhow::bail!("a song's id is a {}", value.value_signature()),
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn reads_what_players_make_of_the_standard() {
+            assert_eq!(whole(&Value::I64(5)), Some(5));
+            assert_eq!(whole(&Value::U64(6)), Some(6));
+            assert_eq!(whole(&Value::Value(Box::new(Value::I64(7)))), Some(7));
+            assert_eq!(whole(&Value::from("8")), None);
+            let id = "/com/spotify/track/abc";
+            assert_eq!(path(&Value::from(id)).unwrap().as_str(), id);
+            let proper = Value::ObjectPath(ObjectPath::try_from(id).unwrap());
+            assert_eq!(path(&proper).unwrap().as_str(), id);
+            assert!(path(&Value::from("spotify:track:abc")).is_err());
         }
     }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 mod backend {
-    use super::{MediaCommand, NowPlaying};
+    use super::{MediaCommand, Report};
 
     #[derive(Default)]
     pub struct Backend;
 
     impl Backend {
-        pub fn poll(&mut self) -> anyhow::Result<Option<(NowPlaying, Option<String>)>> {
+        pub fn poll(&mut self) -> anyhow::Result<Option<Report>> {
             Ok(None)
         }
         pub fn command(&mut self, _: MediaCommand) -> anyhow::Result<()> {
@@ -510,37 +753,89 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn parses_spotify_and_apple_music_osascript_output() {
-        let (np, art) = backend::parse(
+        let report = backend::parse(
             "Spotify",
-            "playing\nBohemian Rhapsody\nQueen\nhttps://i.scdn.co/image/abc\n",
+            "playing\nBohemian Rhapsody\nQueen\nhttps://i.scdn.co/image/abc\n83457\n354320\n",
         )
         .unwrap();
-        assert_eq!(np.player, "Spotify");
-        assert!(np.playing);
-        assert_eq!(np.title, "Bohemian Rhapsody");
-        assert_eq!(np.artist, "Queen");
-        assert_eq!(art.as_deref(), Some("https://i.scdn.co/image/abc"));
+        assert_eq!(report.song.player, "Spotify");
+        assert!(report.song.playing);
+        assert_eq!(report.song.title, "Bohemian Rhapsody");
+        assert_eq!(report.song.artist, "Queen");
+        assert_eq!(report.art.as_deref(), Some("https://i.scdn.co/image/abc"));
+        assert_eq!(report.place, Some((83.457, 354.32)));
 
         assert!(backend::parse("Spotify", "\n").is_none());
         assert!(backend::parse("Spotify", "stopped\n\n\n").is_none());
 
-        let (paused, art) = backend::parse("Spotify", "paused\nSong\nArtist\n\n").unwrap();
-        assert!(!paused.playing);
-        assert!(art.is_none());
+        // Nothing but the names.
+        let paused = backend::parse("Spotify", "paused\nSong\nArtist\n\n").unwrap();
+        assert!(!paused.song.playing);
+        assert!(paused.art.is_none() && paused.place.is_none());
 
-        // Apple Music returns 3 lines (no artwork URL).
-        let (music, music_art) =
-            backend::parse("Apple Music", "playing\nClair de Lune\nClaude Debussy\n").unwrap();
-        assert_eq!(music.player, "Apple Music");
-        assert!(music.playing);
-        assert_eq!(music.title, "Clair de Lune");
-        assert_eq!(music.artist, "Claude Debussy");
-        assert!(music_art.is_none());
+        // Apple Music has no address for the cover.
+        let music = "playing\nClair de Lune\nClaude Debussy\n\n1500\n300250\n";
+        let music = backend::parse("Apple Music", music).unwrap();
+        assert_eq!(music.song.player, "Apple Music");
+        assert!(music.song.playing);
+        assert_eq!(music.song.title, "Clair de Lune");
+        assert_eq!(music.song.artist, "Claude Debussy");
+        assert!(music.art.is_none());
+        assert_eq!(music.place, Some((1.5, 300.25)));
 
-        let (music_paused, _) =
-            backend::parse("Apple Music", "paused\nGymnopédie No. 1\nErik Satie\n").unwrap();
-        assert!(!music_paused.playing);
+        // A radio: no length, so nobody can say where in it this is.
+        let radio = backend::parse("Apple Music", "playing\nRadio\n\n\n0\n0\n").unwrap();
+        assert!(radio.read(Instant::now()).playhead.is_none());
+
         assert!(backend::parse("Apple Music", "").is_none());
         assert!(backend::parse("Apple Music", "stopped\n").is_none());
+    }
+
+    #[test]
+    fn a_playhead_goes_on_by_itself() {
+        let start = Instant::now();
+        let later = |seconds: f32| start + Duration::from_secs_f32(seconds);
+        let playing = Playhead::new(60., 240., true, start);
+        assert_eq!(playing.seconds(later(30.)), 90.);
+        assert_eq!(playing.share(later(60.)), 0.5);
+        assert_eq!(playing.seconds(later(900.)), 240., "not past the end");
+
+        let paused = playing.after(MediaCommand::PlayPause, later(10.));
+        assert_eq!(paused.seconds(later(500.)), 70.);
+        let moved = paused.after(MediaCommand::Seek(180.), later(500.));
+        assert_eq!(moved.share(later(501.)), 0.75, "still paused");
+        assert_eq!(playing.after(MediaCommand::Next, later(9.)).seconds(later(9.)), 0.);
+    }
+
+    #[test]
+    fn asking_again_is_no_news_unless_something_happened() {
+        let start = Instant::now();
+        let later = start + Duration::from_secs(3);
+        let told = |seconds: f32, playing: bool, then: Instant| Playing {
+            song: NowPlaying {
+                player: "test".into(),
+                title: "Song".into(),
+                artist: "Artist".into(),
+                playing,
+                art: None,
+            },
+            playhead: Some(Playhead::new(seconds, 200., playing, then)),
+        };
+        let first = told(10., true, start);
+        assert!(first.agrees(&told(13.2, true, later), later));
+        assert!(!first.agrees(&told(95., true, later), later), "someone moved it");
+        assert!(!first.agrees(&told(13., false, later), later), "paused");
+        let unknown = Playing {
+            playhead: None,
+            ..first.clone()
+        };
+        assert!(!first.agrees(&unknown, later) && unknown.agrees(&unknown, later));
+
+        // The interface doesn't wait for the player to answer.
+        let mut paused = first.clone();
+        paused.after(MediaCommand::PlayPause, later);
+        assert!(paused.agrees(&told(13., false, later), later));
+
+        assert!(same(&None, &None, later) && !same(&None, &Some(first), later));
     }
 }

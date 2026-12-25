@@ -1,6 +1,8 @@
 //! Keeps a scene on screen. A thread per window steps the simulation, draws and
 //! presents at its own pace, so the water never waits for the interface and the
-//! interface never waits for the GPU.
+//! interface never waits for the GPU. Only what the interface paints on has to keep
+//! up with it: glass that moves gets a frame for each of the interface's, and the
+//! water behind it stays as it is in most of them.
 //!
 //! Each GPUI frame describes what it wants with [`Stage::begin`], fills in where
 //! the digits, the scale, the beads and every pane of glass ended up while painting,
@@ -22,6 +24,7 @@ use super::{
     gpu::{Backdrop, Gpu, Offscreen, Renderer},
     nav::NavBox,
     sim::Simulation,
+    song::SongBox,
     BeadsBox, ClockState, DigitsBox, GaugeBox, Quality, SceneEvent, SceneInput,
 };
 use crate::native::SceneLayer;
@@ -211,6 +214,12 @@ impl Stage {
         self.next.set(next);
     }
 
+    pub fn place_song(&self, song: SongBox) {
+        let mut next = self.next.get();
+        next.song = Some(song);
+        self.next.set(next);
+    }
+
     /// Later panes go on top of earlier ones.
     pub fn place_glass(&self, pane: Pane) {
         let pane = pane.faded(self.fade.get());
@@ -352,14 +361,17 @@ impl Hanging {
         });
     }
 
-    fn turn(&mut self, renderer: &mut Renderer, now: Instant) {
+    /// Shows the next frame when it's time. True if it was.
+    fn turn(&mut self, renderer: &mut Renderer, now: Instant) -> bool {
         let count = self.frames.as_ref().map_or(1, |f| f.frame_count());
-        if let Some(at) = self.turns_at.filter(|at| now >= *at) {
-            self.current = (self.current + 1) % count;
-            // Counting from when it was due keeps the picture's own speed.
-            let on_time = now - at < Duration::from_millis(100);
-            self.show(renderer, if on_time { at } else { now });
-        }
+        let Some(at) = self.turns_at.filter(|at| now >= *at) else {
+            return false;
+        };
+        self.current = (self.current + 1) % count;
+        // Counting from when it was due keeps the picture's own speed.
+        let on_time = now - at < Duration::from_millis(100);
+        self.show(renderer, if on_time { at } else { now });
+        true
     }
 }
 
@@ -396,12 +408,14 @@ impl Screen {
         })
     }
 
-    /// Draws and shows a frame. Returns false when nobody can see it.
+    /// Draws and shows a frame, or just what's in front of the scene since that's
+    /// `still`. Returns false when nobody can see it.
     fn present(
         &mut self,
         gpu: &Gpu,
         renderer: &mut Renderer,
         sim: &Simulation,
+        still: bool,
         shared: &Shared,
     ) -> bool {
         let input = &sim.input;
@@ -430,7 +444,7 @@ impl Screen {
                     Next::Timeout => return true,
                 };
                 let view = texture.texture.create_view(&Default::default());
-                renderer.render(sim, &view, size);
+                renderer.render(sim, &view, size, still);
                 gpu.queue.present(texture);
             }
             Screen::Images { target } => {
@@ -439,7 +453,7 @@ impl Screen {
                 }
                 let pixels = target
                     .as_ref()
-                    .and_then(|target| target.render(renderer, sim));
+                    .and_then(|target| target.render(renderer, sim, still));
                 // GPUI keeps images as BGRA too.
                 if let Some(image) = pixels.and_then(|p| RgbaImage::from_raw(size.0, size.1, p)) {
                     let image = Arc::new(RenderImage::new(vec![Frame::new(image)]));
@@ -462,7 +476,9 @@ fn layer_config((width, height): (u32, u32), clear: bool) -> wgpu::SurfaceConfig
         width,
         height,
         present_mode: wgpu::PresentMode::Fifo,
-        desired_maximum_frame_latency: 2,
+        // With frames waiting in line, glass shows up later than what the interface
+        // painted on it.
+        desired_maximum_frame_latency: 1,
         alpha_mode: if clear {
             wgpu::CompositeAlphaMode::PreMultiplied
         } else {
@@ -488,6 +504,8 @@ fn perform(shared: &Shared, output: Output) -> anyhow::Result<()> {
 
     let opened = Instant::now();
     let mut stepped = opened;
+    // The last frame with new water.
+    let mut watered = None;
     // When the next frame is due; `None` while nothing moves.
     let mut due = Some(stepped);
     // Glow and blur show what the frame before left, so the last frame before a
@@ -502,8 +520,16 @@ fn perform(shared: &Shared, output: Output) -> anyhow::Result<()> {
                 }
                 let now = Instant::now();
                 if mailbox.fresh {
-                    // Something changed: draw soon, but never faster than usual.
-                    let soon = stepped + interval(&mailbox.input, sim.lively(), images);
+                    // Something changed: draw soon, but never faster than usual. The
+                    // interface shows what it moved in its next frame, and so should
+                    // this. Those may come a little early.
+                    let input = &mailbox.input;
+                    let soon = if sim.moves_front(input, &mailbox.glass) {
+                        let early = if images { 1.0 } else { 0.7 };
+                        stepped + tick(input, images).mul_f32(early)
+                    } else {
+                        stepped + interval(input, sim.lively(), images)
+                    };
                     due = Some(due.map_or(soon, |at| at.min(soon)));
                 }
                 match due {
@@ -518,7 +544,13 @@ fn perform(shared: &Shared, output: Output) -> anyhow::Result<()> {
                     }
                 }
             }
-            caught_up &= !std::mem::take(&mut mailbox.fresh);
+            let passing = |event: &SceneEvent| {
+                matches!(event, SceneEvent::Pointer { .. } | SceneEvent::PointerLeft)
+            };
+            let same = !sim.moves_water(&mailbox.input)
+                && mailbox.wall.is_none()
+                && mailbox.events.iter().all(passing);
+            caught_up &= !std::mem::take(&mut mailbox.fresh) || same;
             sim.set_glass(&mailbox.glass);
             (
                 mailbox.input,
@@ -535,31 +567,45 @@ fn perform(shared: &Shared, output: Output) -> anyhow::Result<()> {
             hanging.hang(wall, &mut renderer, now);
             sim.wall_changed();
         }
-        hanging.turn(&mut renderer, now);
+        caught_up &= !hanging.turn(&mut renderer, now);
         sim.update(input);
         for event in events {
             sim.event(event);
         }
         sim.step(dt, now);
 
-        let pace = interval(&input, sim.lively(), images);
+        let resting = sim.resting();
+        let usual = interval(&input, sim.lively(), images);
+        let still = if resting {
+            // Things go on in front of frozen water. A clock that runs can't.
+            caught_up && input.clock.state != ClockState::Running
+        } else {
+            let nearly = now + tick(&input, images) / 2;
+            watered.is_some_and(|at| nearly < at + usual)
+        };
+        let pace = pace(&input, &sim, images);
         let hidden = shared.lock().hidden(opened, now);
-        if !hidden && screen.present(&gpu, &mut renderer, &sim, shared) {
+        if !hidden && screen.present(&gpu, &mut renderer, &sim, still, shared) {
             shared.lock().drew = true;
             meter.count(now);
             // Counting from when this frame was due keeps an even rhythm.
             let on_time = now.saturating_duration_since(was_due) < pace;
             let base = if on_time { was_due } else { now };
-            let next = if sim.resting() && !caught_up {
+            if !still {
+                watered = Some(base);
+            }
+            let next = if resting && !caught_up {
                 caught_up = true;
                 Some(now)
             } else {
-                caught_up &= sim.resting();
+                caught_up &= resting;
                 next_frame(&sim, now)
             };
-            due = next.map(|at| at.max(base + pace));
+            let water = watered.filter(|_| !resting).map(|at| at + usual);
+            let soonest = water.map_or(base + pace, |at| at.min(base + pace));
+            due = next.map(|at| at.max(soonest));
             // An animated background changes along with moving water.
-            if let Some(at) = hanging.turns_at.filter(|_| sim.resting()) {
+            if let Some(at) = hanging.turns_at.filter(|_| resting) {
                 due = Some(due.map_or(at, |due| due.min(at)));
             }
         } else {
@@ -570,17 +616,37 @@ fn perform(shared: &Shared, output: Output) -> anyhow::Result<()> {
 
 /// When something will have changed next.
 fn next_frame(sim: &Simulation, now: Instant) -> Option<Instant> {
-    if !sim.resting() {
+    if !sim.resting() || sim.front_moves() || sim.song.flows() {
         return Some(now);
     }
-    // Only the digits still change, once a second.
+    // Only the digits still change, once a second, and how far the song is.
     let clock = sim.input.clock;
-    (clock.state == ClockState::Running).then(|| {
+    let digits = (clock.state == ClockState::Running).then(|| {
         let left = clock.remaining(now);
         now + Duration::from_nanos(u64::from(left.subsec_nanos()) + 1_000_000)
-    })
+    });
+    let plays = sim.input.song.is_some_and(|song| song.playing && song.playhead.is_some());
+    digits.or(plays.then(|| now + Duration::from_secs(1)))
 }
 
+/// How far apart frames are.
+fn pace(input: &SceneInput, sim: &Simulation, images: bool) -> Duration {
+    let usual = interval(input, sim.lively(), images);
+    if sim.front_moves() {
+        return usual.min(tick(input, images));
+    }
+    if sim.resting() && !sim.lively() {
+        // There's only the song, and that takes its time.
+        let calm = SceneInput {
+            calm: 1.0,
+            ..*input
+        };
+        return usual.max(interval(&calm, false, images));
+    }
+    usual
+}
+
+/// How far apart those with new water are.
 fn interval(input: &SceneInput, lively: bool, images: bool) -> Duration {
     let [quick, steady, quiet]: [f32; 3] = match input.quality {
         Quality::High => [60.0, 30.0, 20.0],
@@ -595,8 +661,13 @@ fn interval(input: &SceneInput, lively: bool, images: bool) -> Duration {
         (false, true) => steady,
         _ => quiet,
     };
+    Duration::from_secs_f32(1.0 / fps).max(tick(input, images))
+}
+
+/// From one frame of the display to the next.
+fn tick(input: &SceneInput, images: bool) -> Duration {
     // Copying images back from the GPU is the expensive part of that route.
-    let fps = if images { fps.min(30.0) } else { fps };
+    let fps = if images { 30.0 } else { input.refresh.clamp(30.0, 240.0) };
     Duration::from_secs_f32(1.0 / fps)
 }
 
@@ -641,7 +712,7 @@ impl Meter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene::Clock;
+    use crate::{media::Playhead, scene::Clock};
 
     #[test]
     fn frozen_water_needs_no_frames() {
@@ -666,6 +737,38 @@ mod tests {
         sim.step(0.016, input.now);
         let wait = next_frame(&sim, input.now).expect("a frame") - input.now;
         assert!(wait > Duration::from_millis(240) && wait < Duration::from_millis(270));
+    }
+
+    #[test]
+    fn music_goes_on_over_frozen_water() {
+        let mut input = SceneInput::default();
+        input.clock.state = ClockState::Paused;
+        input.clock.remaining = Duration::from_secs(600);
+        let play = |playing: bool| {
+            Some(SongBox {
+                playing,
+                playhead: Some(Playhead::new(20.0, 200.0, playing, input.now)),
+                held: None,
+            })
+        };
+        let after = |song: Option<SongBox>, reduce_motion: bool| {
+            let input = SceneInput {
+                song,
+                reduce_motion,
+                ..input
+            };
+            let mut sim = Simulation::new(input);
+            for _ in 0..1200 {
+                sim.step(1.0 / 60.0, input.now);
+            }
+            assert!(sim.resting());
+            let slow = pace(&input, &sim, false) > interval(&input, false, false);
+            (next_frame(&sim, input.now).map(|at| at - input.now), slow)
+        };
+        assert_eq!(after(play(true), false), (Some(Duration::ZERO), true));
+        assert_eq!(after(play(false), false).0, None);
+        assert_eq!(after(None, false).0, None);
+        assert_eq!(after(play(true), true).0, Some(Duration::from_secs(1)));
     }
 
     #[test]
@@ -712,5 +815,24 @@ mod tests {
         assert!(interval(&front, false, false) < interval(&back, false, false));
         assert!(interval(&front, false, false) < interval(&behind, false, false));
         assert!(interval(&front, true, false) < interval(&front, true, true));
+
+        // What moves in front of the water goes along with the interface, however few
+        // frames that takes.
+        let thrifty = SceneInput {
+            quality: Quality::Saver,
+            refresh: 120.0,
+            nav: Some(NavBox {
+                center_x: 44.0,
+                center_y: 360.0,
+                current: 0,
+                hovered: None,
+            }),
+            ..back
+        };
+        let mut sim = Simulation::new(thrifty);
+        sim.step(0.016, thrifty.now);
+        assert!(sim.front_moves(), "the bar is coming in");
+        assert_eq!(pace(&thrifty, &sim, false), Duration::from_secs_f32(1.0 / 120.0));
+        assert_eq!(pace(&thrifty, &sim, true), tick(&thrifty, true));
     }
 }

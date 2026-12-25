@@ -128,6 +128,13 @@ struct FrameData {
     nav_state: [f32; 4],
     nav_light: [f32; 4],
     nav_items: [[f32; 4]; nav::ITEMS],
+    song: [f32; 4],
+    song_flow: [f32; 4],
+    song_lit: [f32; 4],
+    song_shallow: [f32; 4],
+    song_mid: [f32; 4],
+    song_deep: [f32; 4],
+    song_veins: [f32; 4],
     slots: [[f32; 4]; SLOTS],
     slot_extra: [[f32; 4]; SLOTS],
 }
@@ -150,13 +157,18 @@ fn shader(name: &str) -> String {
             }
         };
     }
-    let embedded = sources!("common", "caustics", "beams", "water", "particles", "blur", "present", "glass");
+    let embedded = sources!(
+        "common", "caustics", "beams", "water", "particles", "blur", "present", "glass", "song"
+    );
     if cfg!(debug_assertions) {
         let path = format!("{}/src/scene/shaders/{name}.wgsl", env!("CARGO_MANIFEST_DIR"));
         return std::fs::read_to_string(path).unwrap_or_else(|_| embedded.to_string());
     }
     embedded.to_string()
 }
+
+/// Glass shows what the last pass makes of the scene, and one pane has a song in it.
+const GLASS: [&str; 3] = ["present", "glass", "song"];
 
 /// Textures that depend on the window size.
 struct Targets {
@@ -367,9 +379,8 @@ impl Renderer {
                         format: wgpu::TextureFormat,
                         blend: Option<wgpu::BlendState>,
                         topology: wgpu::PrimitiveTopology| {
-            // Glass shows what the last pass makes of the scene.
-            let before = if file == "glass" { shader("present") } else { String::new() };
-            let source = shader("common") + &before + &shader(file);
+            let source = shader("common")
+                + &if file == "glass" { GLASS.map(shader).concat() } else { shader(file) };
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(file),
                 source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -887,6 +898,13 @@ impl Renderer {
             ],
             nav_light: color(look.mark),
             nav_items,
+            song: sim.song.state(),
+            song_flow: sim.song.phases(),
+            song_lit: color(look.song.lit),
+            song_shallow: color(look.song.shallow),
+            song_mid: color(look.song.mid),
+            song_deep: color(look.song.deep),
+            song_veins: color(look.song.veins),
             slots,
             slot_extra,
         };
@@ -894,8 +912,15 @@ impl Renderer {
         sprites.len() as u32
     }
 
-    /// Draws one frame into `output`, `size` in device pixels.
-    pub fn render(&mut self, sim: &Simulation, output: &wgpu::TextureView, size: (u32, u32)) {
+    /// Draws one frame into `output`, `size` in device pixels. While the scene is
+    /// `still` only what's in front of it is drawn again.
+    pub fn render(
+        &mut self,
+        sim: &Simulation,
+        output: &wgpu::TextureView,
+        size: (u32, u32),
+        still: bool,
+    ) {
         let (width, height) = (size.0.max(1), size.1.max(1));
         let logical = (sim.input.width, sim.input.height);
         if self.leaving.is_some() && sim.wall_fade.value > 0.999 {
@@ -908,7 +933,6 @@ impl Renderer {
         if fresh {
             self.targets = Some(self.make_targets(width, height, logical, quality));
         }
-        self.frames = self.frames.wrapping_add(1);
         let grid = match quality {
             _ if logical.0 < 480.0 => 2,
             Quality::Saver => 1,
@@ -923,39 +947,16 @@ impl Renderer {
         };
         let hung = sim.wall_fade.value > 0.999;
         let levels = if hung { REFLECTED_LEVELS } else { usize::MAX };
+        let mut same = still && !fresh;
         for picture in [&self.backdrop, &self.leaving].into_iter().flatten() {
             if picture.stale.take() {
                 self.fill_mips(&mut encoder, picture, levels);
+                same = false;
             }
         }
-        // On the timer the blur is a trace of glow and what glass compares with: now
-        // and then is enough, but not for a frame that stays.
-        let pause = if sim.glass.is_empty() { 4 } else { 2 };
-        let blur = sim.calm.value > 0.004 || sim.resting() || self.frames.is_multiple_of(pause);
-        if !fresh {
-            self.soften(&mut encoder, targets, true, blur);
-        }
-        let rays = (&targets.rays, Some(&targets.caustics));
-        draw(&mut encoder, "caustics", rays, |pass| {
-            pass.set_pipeline(&self.caustics);
-            pass.set_bind_group(0, &self.base_bind, &[]);
-            pass.set_index_buffer(self.grids[grid].slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..GRIDS[grid][0] * GRIDS[grid][1] * 6, 0, 0..4);
-        });
-        if fresh {
-            self.soften(&mut encoder, targets, true, false);
-        }
-        draw(&mut encoder, "tank", (&targets.scene, None), |pass| {
-            pass.set_pipeline(&self.tank);
-            pass.set_bind_group(0, &self.base_bind, &[]);
-            pass.set_bind_group(1, &targets.tank_bind, &[]);
-            pass.draw(0..3, 0..1);
-            pass.set_pipeline(&self.particles);
-            pass.set_bind_group(1, &self.sprites_bind, &[]);
-            pass.draw(0..4, 0..sprites);
-        });
-        if fresh {
-            self.soften(&mut encoder, targets, false, true);
+        if !same {
+            self.frames = self.frames.wrapping_add(1);
+            self.draw_scene(&mut encoder, targets, sim, grid, sprites, fresh);
         }
         draw(&mut encoder, "present", (output, None), |pass| {
             pass.set_pipeline(&self.present);
@@ -976,6 +977,48 @@ impl Renderer {
         self.data.finish_and_recall_on_submit(&encoder);
         self.pictures.finish_and_recall_on_submit(&encoder);
         self.gpu.queue.submit([encoder.finish()]);
+    }
+
+    /// Everything behind the glass. The first one into `fresh` textures has nothing to
+    /// go by yet.
+    fn draw_scene(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        targets: &Targets,
+        sim: &Simulation,
+        grid: usize,
+        sprites: u32,
+        fresh: bool,
+    ) {
+        // On the timer the blur is a trace of glow and what glass compares with: now
+        // and then is enough, but not for a frame that stays.
+        let pause = if sim.glass.is_empty() { 4 } else { 2 };
+        let blur = sim.calm.value > 0.004 || sim.resting() || self.frames.is_multiple_of(pause);
+        if !fresh {
+            self.soften(encoder, targets, true, blur);
+        }
+        let rays = (&targets.rays, Some(&targets.caustics));
+        draw(encoder, "caustics", rays, |pass| {
+            pass.set_pipeline(&self.caustics);
+            pass.set_bind_group(0, &self.base_bind, &[]);
+            pass.set_index_buffer(self.grids[grid].slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..GRIDS[grid][0] * GRIDS[grid][1] * 6, 0, 0..4);
+        });
+        if fresh {
+            self.soften(encoder, targets, true, false);
+        }
+        draw(encoder, "tank", (&targets.scene, None), |pass| {
+            pass.set_pipeline(&self.tank);
+            pass.set_bind_group(0, &self.base_bind, &[]);
+            pass.set_bind_group(1, &targets.tank_bind, &[]);
+            pass.draw(0..3, 0..1);
+            pass.set_pipeline(&self.particles);
+            pass.set_bind_group(1, &self.sprites_bind, &[]);
+            pass.draw(0..4, 0..sprites);
+        });
+        if fresh {
+            self.soften(encoder, targets, false, true);
+        }
     }
 
     fn soften(&self, encoder: &mut wgpu::CommandEncoder, targets: &Targets, beams: bool, blur: bool) {
@@ -1202,8 +1245,8 @@ impl Offscreen {
     }
 
     /// Draws a frame and returns it as tightly packed BGRA.
-    pub fn render(&self, renderer: &mut Renderer, sim: &Simulation) -> Option<Vec<u8>> {
-        renderer.render(sim, &self.view, self.size);
+    pub fn render(&self, renderer: &mut Renderer, sim: &Simulation, still: bool) -> Option<Vec<u8>> {
+        renderer.render(sim, &self.view, self.size, still);
         let gpu = renderer.gpu.clone();
         let (width, height) = self.size;
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
@@ -1282,7 +1325,7 @@ mod tests {
         for name in ["caustics", "beams", "water", "particles", "blur", "present"] {
             check(name, format!("{common}\n{}", shader(name)));
         }
-        check("glass", format!("{common}\n{}\n{}", shader("present"), shader("glass")));
+        check("glass", common + &GLASS.map(shader).concat());
     }
 
     #[test]
@@ -1312,7 +1355,7 @@ mod tests {
         };
         // How bright the first few lines are: wall, above the water.
         let brightness = |renderer: &mut Renderer| {
-            let pixels = screen.render(renderer, &sim).expect("a frame");
+            let pixels = screen.render(renderer, &sim, false).expect("a frame");
             pixels[..300 * 4 * 8].iter().map(|v| u32::from(*v)).sum::<u32>() / (300 * 4 * 8)
         };
         hang(&mut renderer, 255);

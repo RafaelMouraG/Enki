@@ -8,6 +8,7 @@ struct Pane {
     bend: vec4f,  // width of the curved edge, how far it shifts, dispersion, unevenness
     body: vec4f,  // brightest it gets, veil, magnification, frost
     light: vec4f, // rim, shadow, slab shift x, y
+    song: vec4f,  // where the song in it starts (below 0, none), middle and radius of its record, end of its cover
 };
 @group(2) @binding(0) var<storage, read> panes: array<Pane>;
 
@@ -141,6 +142,9 @@ fn face(p: vec2f, s: Shape, it: Pane, most_hues: i32) -> vec3f {
         let blue = f.mid.rgb / luma(f.mid.rgb);
         c = mix(c / bright, blue, 0.75 * (1.0 - shaded / bright)) * shaded;
         c = mix(c, f.air_low.rgb * 0.7, it.body.y);
+    }
+    if (it.song.x >= 0.0) {
+        c = poured(p, it, c);
     }
     return with_rim(p, c, s, whole(it), it.light.x, 1.0);
 }
@@ -310,6 +314,7 @@ fn nav_pane() -> Pane {
     it.bend = vec4f(24.0, 26.0, 0.2, 26.0);
     it.body = vec4f(0.13, 0.12, 1.0, 0.0);
     it.light = vec4f(1.0, 0.3, 10.0, -11.0);
+    it.song = vec4f(-1.0, 0.0, 0.0, 0.0);
     return it;
 }
 

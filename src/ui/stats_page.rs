@@ -5,8 +5,8 @@ use std::time::Instant;
 
 use chrono::{DateTime, Datelike, Duration as Days, Local, NaiveDate, Weekday};
 use gpui::{
-    canvas, div, prelude::*, px, AnyElement, App, Context, Div, Entity, FontWeight, Hsla,
-    SharedString, Window,
+    canvas, div, prelude::*, px, AnyElement, App, Context, Div, Entity, FontWeight, SharedString,
+    Window,
 };
 
 use crate::{
@@ -17,9 +17,9 @@ use crate::{
     ui::{
         components::{
             button, card, count_up, icon, icon_sized, page_title, section_header, section_label,
-            ButtonKind, StyledExt as _, SurfaceExt as _,
+            symbol, ButtonKind, StyledExt as _, SurfaceExt as _,
         },
-        drops::drop,
+        drops::{drop, empty},
         format_minutes, on_model, pond,
         root::RootView,
         scrolling,
@@ -174,12 +174,8 @@ pub fn render(
         window,
         cx,
     );
-    let (glyph, color) = if today_stat.pomodoros >= goal {
-        (Icon::Check, theme.text)
-    } else {
-        (Icon::Drop, theme.accent_text)
-    };
-    let t_today = tile("Hoje", glyph, color, Some(water), theme)
+    let glyph = if today_stat.pomodoros >= goal { Icon::Check } else { Icon::DropFill };
+    let t_today = tile("Hoje", glyph, today_stat.pomodoros >= goal, Some(water), theme)
         .child(count_up(
             "stats-today",
             today_stat.pomodoros as f32,
@@ -192,7 +188,7 @@ pub fn render(
             1 => "Falta 1 pomodoro".to_string(),
             left => format!("Faltam {left} pomodoros"),
         }));
-    let t_focus = tile("Foco hoje", Icon::Clock, theme.rest, None, theme)
+    let t_focus = tile("Foco hoje", Icon::Clock, today_stat.focus_seconds > 0, None, theme)
         .child(count_up(
             "stats-focus",
             today_stat.focus_seconds as f32,
@@ -204,8 +200,8 @@ pub fn render(
             "{} em 7 dias",
             format_minutes(week_seconds)
         )));
-    let outline = with_alpha(theme.text, if theme.is_dark { 0.42 } else { 0.34 });
-    let t_streak = tile("Sequência", Icon::Flame, gpui::rgb(0xf0954a).into(), None, theme)
+    let empty = empty(theme);
+    let t_streak = tile("Sequência", Icon::Flame, stats.streak > 0, None, theme)
         .child(count_up(
             "stats-streak",
             stats.streak as f32,
@@ -222,10 +218,11 @@ pub fn render(
                 .gap(px(3.))
                 .children(week.iter().map(|(_, day)| {
                     let level = if day.pomodoros > 0 { 1. } else { 0. };
-                    drop(14., level, theme.accent_text, outline)
+                    drop(14., level, theme.lit.mark, empty)
                 })),
         );
-    let t_record = tile("Recorde", Icon::Trophy, gpui::rgb(0xf2c14e).into(), None, theme)
+    let at_best = stats.streak > 0 && stats.streak >= stats.best_streak;
+    let t_record = tile("Recorde", Icon::Trophy, at_best, None, theme)
         .child(count_up(
             "stats-record",
             stats.best_streak as f32,
@@ -343,11 +340,12 @@ pub fn render(
     scrolling("stats-page", room, &view.scroll, contents)
 }
 
-/// A headline number on glass; children go below its label.
+/// A headline number on glass; children go below its label. Its symbol is `lit` when
+/// there's something to be proud of.
 fn tile(
     label: &'static str,
     glyph: Icon,
-    color: Hsla,
+    lit: bool,
     behind: Option<AnyElement>,
     theme: &Theme,
 ) -> Div {
@@ -361,9 +359,9 @@ fn tile(
         .px(px(16.))
         .pt(px(13.))
         .pb(px(14.))
-        .rounded(radius::LG)
+        .rounded(radius::CARD)
         .overflow_hidden()
-        .surface(format!("stats-tile-{label}"), radius::LG, theme)
+        .surface(format!("stats-tile-{label}"), radius::CARD, theme)
         .children(behind)
         .child(
             div()
@@ -374,7 +372,7 @@ fn tile(
                 .text_size(px(13.))
                 .text_color(theme.text_muted)
                 .child(label)
-                .child(icon_sized(glyph, px(15.), color)),
+                .child(symbol(glyph, 17., lit, false, theme)),
         )
 }
 
@@ -398,7 +396,7 @@ fn today_water(level: f32, theme: &Theme, window: &mut Window, cx: &mut App) -> 
         window.request_animation_frame();
     }
     let ink = WaterInk::new(theme).faded(if theme.is_dark { 0.55 } else { 0.5 });
-    let corner = f32::from(radius::LG);
+    let corner = f32::from(radius::CARD);
     let calm = theme.reduce_motion;
     div()
         .id("stats-today-water")
@@ -459,7 +457,7 @@ fn recent_sessions_card(
 
     let hover_bg = theme.surface_hover;
     let danger = theme.danger;
-    let outline = with_alpha(theme.text, if theme.is_dark { 0.42 } else { 0.34 });
+    let empty = empty(theme);
 
     card("stats-recent-sessions", theme)
         .children(sessions.iter().enumerate().map(|(ix, session)| {
@@ -480,7 +478,7 @@ fn recent_sessions_card(
                 .items_center()
                 .justify_center()
                 .size(px(26.))
-                .rounded_full()
+                .rounded(radius::of(26.))
                 .cursor_pointer()
                 .invisible()
                 .group_hover(group.clone(), |s| s.visible())
@@ -507,8 +505,8 @@ fn recent_sessions_card(
                 .child(drop(
                     20.,
                     if session.completed { 1. } else { 0.5 },
-                    theme.accent_text,
-                    outline,
+                    theme.lit.mark,
+                    empty,
                 ))
                 .child(
                     div()
@@ -541,7 +539,7 @@ fn recent_sessions_card(
                             .flex_none()
                             .px(px(8.))
                             .py(px(2.))
-                            .rounded_full()
+                            .rounded(px(7.))
                             .bg(with_alpha(theme.text_muted, 0.14))
                             .text_size(px(11.5))
                             .font_weight(FontWeight::MEDIUM)

@@ -333,10 +333,11 @@ pub fn describe(enki: &Enki, theme: &Theme, size: (f32, f32), window: &Window) -
         height: size.1,
         scale: window.scale_factor(),
         now,
-        look: Look::new(accent, theme.is_dark, theme.scrim, dim),
+        look: Look::new(accent, theme.is_dark, theme.scrim, dim).playing(enki.song_colors),
         clock: enki.scene_clock(now),
         reduce_motion: theme.reduce_motion,
         active: window.is_window_active(),
+        refresh: native::refresh_rate(window).unwrap_or(60.),
         quality: enki.settings.water_quality,
         ..SceneInput::default()
     }

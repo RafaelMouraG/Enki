@@ -34,6 +34,19 @@ pub struct Pane {
     body: [f32; 4],
     /// Rim, shadow, and how far a thick slab shifts what's behind it.
     light: [f32; 4],
+    /// The song in it: see [`Pour`]. Below 0 there's none.
+    song: [f32; 4],
+}
+
+/// What's in the player's glass, measured from its left side.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Pour {
+    /// Where the liquid is when the song starts.
+    pub start: f32,
+    /// Middle and radius of the record. Without a radius there's none.
+    pub record: (f32, f32),
+    /// Where the cover ends that lies on it.
+    pub cover: f32,
 }
 
 impl Pane {
@@ -56,7 +69,15 @@ impl Pane {
             bend: [edge, shift, 0.2, uneven],
             body: [brightest, veil, 1.0, frost],
             light: [1.0, 0.3, slab[0], slab[1]],
+            song: [-1.0, 0.0, 0.0, 0.0],
         }
+    }
+
+    /// With the song in it.
+    pub fn holding(mut self, pour: Pour) -> Self {
+        let (middle, radius) = pour.record;
+        self.song = [pour.start.max(0.0), middle, radius, pour.cover];
+        self
     }
 
     /// Makes it one with another shape; the two flow into each other over `join`.

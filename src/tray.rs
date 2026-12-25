@@ -52,8 +52,8 @@ impl Shown {
     }
 }
 
-/// The right half of the outline of `assets/icons/drop.svg`, from the bottom to
-/// the tip, in its 24-unit square.
+/// The right half of the outline of a drop, from the bottom to the tip, in a
+/// square of 24 units like the ones of the other icons.
 fn half_drop() -> Vec<(f32, f32)> {
     let mut points: Vec<(f32, f32)> = (0..=10)
         .map(|ix| {

@@ -200,20 +200,20 @@ pub fn render_scene() -> bool {
                 }
                 now += Duration::from_micros(16_667);
                 sim.step(1. / 60., now);
-                if let Some(pixels) = target.render(&mut renderer, &sim) {
+                if let Some(pixels) = target.render(&mut renderer, &sim, false) {
                     out.write_all(&pixels).ok();
                 }
             }
             return;
         }
         // Warm up, then time a few frames for the cost of one.
-        target.render(&mut renderer, &sim);
+        target.render(&mut renderer, &sim, false);
         let started = Instant::now();
         for _ in 0..5 {
-            target.render(&mut renderer, &sim);
+            target.render(&mut renderer, &sim, false);
         }
         let cost = started.elapsed().as_secs_f32() * 200.;
-        if let Some(mut pixels) = target.render(&mut renderer, &sim) {
+        if let Some(mut pixels) = target.render(&mut renderer, &sim, false) {
             for px in pixels.as_chunks_mut::<4>().0 {
                 px.swap(0, 2);
             }

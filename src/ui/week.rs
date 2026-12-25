@@ -134,7 +134,7 @@ pub fn week(
         }
         let moving = week.advance(&levels, Instant::now(), theme.reduce_motion);
         let lit: Vec<f32> = week.lit.iter().map(|lit| lit.value).collect();
-        let tip = week.tip.render(width, theme);
+        let tip = week.tip.render(width, theme, window);
         (moving, week.fluids.clone(), lit, week.hovered, tip)
     });
     if moving {

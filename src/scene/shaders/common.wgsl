@@ -33,6 +33,13 @@ struct Frame {
     nav_state: vec4f,     // how clear the lens is, its light at rest, opacity of it all, its radius at rest
     nav_light: vec4f,     // the color of what's lit
     nav_items: array<vec4f, 5>,  // lit, motion, hover, value
+    song: vec4f,          // how much of it is over, how much it moves, if the first is known, height of its waves
+    song_flow: vec4f,     // where its noise is, phases of two waves, turn of the record
+    song_lit: vec4f,      // the line at its front
+    song_shallow: vec4f,
+    song_mid: vec4f,
+    song_deep: vec4f,
+    song_veins: vec4f,
     slots: array<vec4f, 8>,      // from, to, morph, x (ems)
     slot_extra: array<vec4f, 8>, // opacity, rise (ems)
 };

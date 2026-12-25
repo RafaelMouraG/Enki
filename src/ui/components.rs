@@ -20,7 +20,7 @@ use crate::{
     theme::{display_font, mix_hsla, radius, with_alpha, Theme},
     ui::{
         glass::{self, Lift},
-        pill::pill,
+        pill::{pill, Highlight},
     },
 };
 
@@ -458,18 +458,35 @@ pub fn icon_sized(icon: Icon, size: Pixels, color: Hsla) -> Svg {
         .text_color(color)
 }
 
+/// A symbol like the ones in the bar of pages: one part of it lights up when it's the
+/// current one.
+pub fn symbol(glyph: Icon, size: f32, lit: bool, hovered: bool, theme: &Theme) -> Div {
+    let rest = if theme.is_dark { 0.66 } else { 0.84 };
+    let ink = if lit || hovered { 1. } else { rest };
+    let spark = glyph.spark().filter(|_| lit);
+    div()
+        .relative()
+        .flex_none()
+        .size(px(size))
+        .child(icon_sized(glyph, px(size), theme.text.opacity(ink)))
+        .children(spark.map(|spark| {
+            let spark = icon_sized(spark, px(size), theme.lit.mark);
+            spark.absolute().top_0().left_0()
+        }))
+}
+
 /// A symbol to press.
 #[derive(Clone, Copy)]
 pub struct Symbol {
     pub glyph: Icon,
     pub size: f32,
-    /// How big the round button around it is.
+    /// How big the button around it is.
     pub room: f32,
     /// Its color until the pointer is on it.
     pub ink: Hsla,
 }
 
-/// A round button with a symbol. Its glass is only there with the pointer.
+/// A tile with a symbol. Its glass is only there with the pointer.
 pub fn icon_button(
     id: impl Into<SharedString>,
     symbol: Symbol,
@@ -481,6 +498,7 @@ pub fn icon_button(
     let id: SharedString = id.into();
     let track = hover_track(id.clone(), theme.reduce_motion, window, cx);
     let Symbol { glyph, size, room, ink } = symbol;
+    let corners = radius::of(room);
     let lit = theme.text;
     let drawn = track.animate(div().relative(), 220, ease_out_cubic, move |d, t| {
         let ink = mix_hsla(ink, lit, t.clamp(0., 1.));
@@ -494,12 +512,12 @@ pub fn icon_button(
         .items_center()
         .justify_center()
         .size(px(room))
-        .rounded_full()
+        .rounded(corners)
         .cursor_pointer()
         .active(|s| s.opacity(0.8))
         .on_hover(track.on_hover())
         .on_click(on_click)
-        .child(glass::knob(px(room / 2.), true, Some(track.lift()), theme))
+        .child(glass::knob(corners, true, Some(track.lift()), theme))
         .child(drawn)
         .into_any_element()
 }
@@ -511,7 +529,7 @@ pub enum ButtonKind {
     Ghost,
 }
 
-/// A capsule with a label. Made of glass, except for the ones that can stay in the
+/// A tile with a label. Made of glass, except for the ones that can stay in the
 /// background until the pointer is on them.
 pub fn button(
     id: impl Into<SharedString>,
@@ -552,13 +570,13 @@ pub fn button(
         .flex()
         .flex_none()
         .h(px(34.))
-        .rounded_full()
+        .rounded(radius::TILE)
         .cursor_pointer()
         .active(|s| s.opacity(0.84))
         .on_hover(track.on_hover())
         .on_click(on_click)
         .child(glass::knob(
-            px(17.),
+            radius::TILE,
             kind == ButtonKind::Ghost,
             Some(track.lift()),
             theme,
@@ -575,8 +593,8 @@ pub fn card(key: impl Into<SharedString>, theme: &Theme) -> Div {
         .flex_col()
         .flex_shrink_0()
         .min_w_0()
-        .rounded(radius::LG)
-        .surface(key, radius::LG, theme)
+        .rounded(radius::CARD)
+        .surface(key, radius::CARD, theme)
         .overflow_hidden()
 }
 
@@ -720,8 +738,9 @@ pub struct SegmentOption {
     pub on_click: ClickHandler,
 }
 
-/// Pill-shaped segmented control; the highlight flows to the selected segment.
-/// `floating` ones are right in front of the water, not in a page that scrolls.
+/// A bar of glass with a tile for each option. The one that's lit is the current one,
+/// and the light flows to the next one. `floating` ones are right in front of the
+/// water, not in a page that scrolls.
 pub fn segmented(
     id: impl Into<SharedString>,
     floating: bool,
@@ -730,8 +749,12 @@ pub fn segmented(
     cx: &mut App,
     options: Vec<SegmentOption>,
 ) -> Div {
+    const PAD: f32 = 4.;
+    const TALL: f32 = 28.;
     let id: SharedString = id.into();
     let highlight = pill(id.clone(), window, cx);
+    let around = radius::of(TALL + 2. * PAD);
+    let corners = around - px(PAD);
     let mut items = Vec::with_capacity(options.len());
     for (ix, opt) in options.into_iter().enumerate() {
         let seg_id = SharedString::from(format!("{id}-{ix}"));
@@ -752,7 +775,7 @@ pub fn segmented(
                 .gap(px(6.))
                 .h_full()
                 .px(px(14.))
-                .rounded_full()
+                .rounded(corners)
                 .text_size(px(13.))
                 .font_weight(FontWeight::MEDIUM)
                 .whitespace_nowrap(),
@@ -772,8 +795,8 @@ pub fn segmented(
                 .id(seg_id)
                 .relative()
                 .flex_none()
-                .h(px(28.))
-                .rounded_full()
+                .h(px(TALL))
+                .rounded(corners)
                 .cursor_pointer()
                 .on_hover(track.on_hover())
                 .when(!selected, |d| {
@@ -795,14 +818,14 @@ pub fn segmented(
         .max_w_full()
         .items_center()
         .gap(px(2.))
-        .p(px(4.))
-        .rounded_full()
+        .p(px(PAD))
+        .rounded(around)
         .child(if floating {
-            glass::pane(format!("{id}-glass"), px(18.), Cut::Panel, None, theme)
+            glass::pane(format!("{id}-glass"), around, Cut::Panel, None, theme)
         } else {
-            glass::sheet(format!("{id}-glass"), px(18.), theme)
+            glass::sheet(format!("{id}-glass"), around, theme)
         })
-        .child(highlight.highlight(px(14.), theme))
+        .child(highlight.highlight(corners, Highlight::Lit, theme))
         .children(items)
 }
 
@@ -818,7 +841,7 @@ pub fn keycap(theme: &Theme, key: impl Into<SharedString>) -> Div {
         .text_size(px(12.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme.text)
-        .child(glass::knob(radius::MD, false, None, theme))
+        .child(glass::knob(radius::of(26.), false, None, theme))
         .child(div().relative().child(key.into()))
 }
 

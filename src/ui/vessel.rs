@@ -11,7 +11,7 @@ use gpui::{
 use crate::{
     motion::Spring,
     scene::water_tones,
-    theme::{with_alpha, Theme},
+    theme::{radius, with_alpha, Theme},
 };
 
 /// Waves that stay when the water rests, so it still looks like water.
@@ -220,7 +220,7 @@ pub fn paint_water(shape: Shape, fluid: &Fluid, ink: WaterInk, window: &mut Wind
     }
 }
 
-/// A test tube with water in it. `lit` goes to 1 for the one being pointed at.
+/// A narrow glass with water in it. `lit` goes to 1 for the one being pointed at.
 pub fn paint_tube(
     bounds: Bounds<Pixels>,
     fluid: &Fluid,
@@ -231,10 +231,11 @@ pub fn paint_tube(
 ) {
     const WALL: f32 = 2.5;
     let w = f32::from(bounds.size.width);
+    let foot = f32::from(radius::of(w)).max(WALL + 3.);
     let glass = Shape {
         bounds,
         top: 4.,
-        bottom: w / 2.,
+        bottom: foot,
     };
     let (body, rim, shine) = if theme.is_dark {
         (
@@ -263,7 +264,7 @@ pub fn paint_tube(
             size(px(w - 2. * WALL), bounds.size.height - px(2. * WALL)),
         ),
         top: 2.,
-        bottom: w / 2. - WALL,
+        bottom: foot - WALL,
     };
     paint_water(inner, fluid, ink, window);
     // Light running down the left of the glass.

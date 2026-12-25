@@ -12,7 +12,7 @@ use gpui::{
 use crate::{
     assets::Icon,
     motion::Spring,
-    theme::{radius, with_alpha, Theme},
+    theme::{with_alpha, Theme},
     ui::components::icon_sized,
 };
 
@@ -97,7 +97,7 @@ pub fn record(
     .absolute()
     .inset_0();
 
-    let corner = radius::LG;
+    let corner = px(14.);
     let art = art.map(PathBuf::from).filter(|path| path.exists());
     let front = div()
         .absolute()

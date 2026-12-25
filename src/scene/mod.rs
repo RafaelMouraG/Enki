@@ -11,11 +11,15 @@
 //! - [`look`] picks the colors
 //! - [`glyphs`] turns the clock font into distance fields
 //! - [`beads`] lays out the day's sessions on the tank's floor
+//! - [`glass`] is what panes in front of it are made of
+//! - [`nav`] is the bar that goes from page to page
 
 pub mod beads;
+pub mod glass;
 pub mod glyphs;
 pub mod gpu;
 mod look;
+pub mod nav;
 pub mod sim;
 pub mod stage;
 mod wave;
@@ -163,17 +167,6 @@ pub struct GaugeBox {
     pub held: bool,
 }
 
-/// A corner of the scene next to the left wall that's as calm as behind other
-/// pages, for names to stand in front of.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Lull {
-    /// Calm all the way up to the first and not at all from the second.
-    pub near: f32,
-    pub far: f32,
-    /// Below this it wears off.
-    pub bottom: f32,
-}
-
 /// Everything the interface tells the scene.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SceneInput {
@@ -187,9 +180,9 @@ pub struct SceneInput {
     pub digits: Option<DigitsBox>,
     pub gauge: Option<GaugeBox>,
     pub beads: Option<BeadsBox>,
+    pub nav: Option<nav::NavBox>,
     /// 1 turns the scene into a soft backdrop for other pages.
     pub calm: f32,
-    pub lull: Option<Lull>,
     pub reduce_motion: bool,
     /// Whether the window is the one being used.
     pub active: bool,
@@ -216,8 +209,8 @@ impl Default for SceneInput {
             digits: None,
             gauge: None,
             beads: None,
+            nav: None,
             calm: 0.0,
-            lull: None,
             reduce_motion: false,
             active: true,
             quality: Quality::High,
@@ -254,8 +247,6 @@ pub enum SceneEvent {
     PointerLeft,
     /// The user clicked somewhere on the scene.
     Press { x: f32, y: f32 },
-    /// Something small went up or down next to the wall.
-    Dip { x: f32, from: f32, to: f32 },
     /// The window was moved sideways by this much.
     Slosh { dx: f32 },
     /// A phase ran to its end.

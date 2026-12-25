@@ -12,15 +12,15 @@ use gpui::{
 use crate::{
     assets::Icon,
     native::{self, GlassStyle},
-    scene::{self, clock_width, Tank, Wall},
+    scene::{self, clock_width, glass::Cut, Tank, Wall},
     state::Enki,
-    theme::{clock_font, radius, with_alpha, Theme, UI_FONT},
+    theme::{clock_font, radius, Theme, UI_FONT},
     ui::{
         components::{
-            ease_out_cubic, glass, glass_shadow, glass_styled, hover_track, icon_button_sized,
-            icon_sized, liquid_highlights, StyledExt as _, WindowDrag,
+            ease_out_cubic, hover_track, icon_button, icon_sized, StyledExt as _, Symbol,
+            WindowDrag,
         },
-        on_model,
+        glass, on_model,
         ring::ring,
         water::{self, Tide, Water},
     },
@@ -134,42 +134,20 @@ impl Render for MiniView {
         );
 
         let toggle_track = hover_track("mini-toggle", theme.reduce_motion, window, cx);
-        let is_dark = theme.is_dark;
-        let ring_track = theme.ring_track;
-        let text_color = theme.text;
-        let toggle_visual = toggle_track.animate(
-            div()
-                .relative()
-                .flex()
-                .items_center()
-                .justify_center()
-                .size_full()
-                .rounded_full(),
-            210,
-            ease_out_cubic,
-            move |d, t| {
-                let tc = t.clamp(0.0, 1.0);
-                d.bg(with_alpha(
-                    gpui::white(),
-                    if is_dark { 0.1 * tc } else { 0.55 * tc },
-                ))
-                .shadow(glass_shadow(is_dark, 0.0, tc))
-                .when(tc > 0.01, |d| {
-                    d.child(liquid_highlights(px(24.), is_dark, 0.0, tc))
-                })
-                .child(div().relative().child(icon_sized(
-                    if is_running { Icon::Pause } else { Icon::Play },
-                    px(16.),
-                    text_color,
-                )))
-            },
-        );
+        let (ring_track, ink) = (theme.ring_track, theme.text);
+        let glyph = if is_running { Icon::Pause } else { Icon::Play };
+        // Runs along with the pointer, for the glass to know how much light it gets.
+        let symbol = toggle_track.animate(div().relative(), 210, ease_out_cubic, move |d, _| {
+            d.child(icon_sized(glyph, px(16.), ink))
+        });
 
         let wet = tide.is_some();
         let toggle = div()
             .id("mini-toggle")
             .relative()
             .flex()
+            .items_center()
+            .justify_center()
             .size(px(if wet { 42. } else { 48. }))
             .rounded_full()
             .flex_none()
@@ -179,22 +157,28 @@ impl Render for MiniView {
                 native::haptic(native::Haptic::LevelChange)
             })
             .on_click(on_model(&self.model, |m, cx| m.toggle_timer(cx)))
-            .child(if wet {
-                // The water shows the progress.
-                glass_styled("mini-toggle", px(21.), true, &theme)
-            } else {
-                div()
-                    .absolute()
-                    .inset_0()
-                    .child(ring(progress, px(48.), px(4.), ring_track, color))
-                    .into_any_element()
+            .map(|d| {
+                let lift = Some(toggle_track.lift());
+                if wet {
+                    // The water shows the progress.
+                    let cut = Cut::Control;
+                    return d.child(glass::pane("mini-toggle", px(21.), cut, lift, &theme));
+                }
+                let progress = ring(progress, px(48.), px(4.), ring_track, color);
+                d.child(glass::knob(px(24.), true, lift, &theme))
+                    .child(div().absolute().inset_0().child(progress))
             })
-            .child(toggle_visual);
+            .child(symbol);
 
-        let expand_btn = icon_button_sized(
+        let small = |glyph: Icon| Symbol {
+            glyph,
+            size: 16.,
+            room: 26.,
+            ink: theme.text_muted,
+        };
+        let expand_btn = icon_button(
             "mini-expand",
-            Icon::Expand,
-            px(26.),
+            small(Icon::Expand),
             &theme,
             window,
             cx,
@@ -203,10 +187,9 @@ impl Render for MiniView {
                 crate::toggle_mini_window(cx);
             },
         );
-        let skip_btn = icon_button_sized(
+        let skip_btn = icon_button(
             "mini-skip",
-            Icon::Skip,
-            px(26.),
+            small(Icon::Skip),
             &theme,
             window,
             cx,
@@ -273,7 +256,7 @@ impl Render for MiniView {
                     let bare = picture.is_none() && !scene::has_own_layer();
                     d.when(bare, |d| d.bg(theme.window_bg)).children(picture)
                 } else if theme.native_glass {
-                    d.child(glass("mini", radius::LG, &theme))
+                    d.child(glass::sheet("mini", radius::LG, &theme))
                 } else {
                     d.bg(theme.window_bg)
                 }

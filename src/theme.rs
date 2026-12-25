@@ -15,7 +15,8 @@ pub struct Theme {
     pub reduce_motion: bool,
     /// The water scene is behind everything and draws the clock.
     pub scene: bool,
-    /// Glass surfaces are real macOS Liquid Glass views under GPUI's content.
+    /// Where the scene doesn't draw glass, it's real macOS Liquid Glass views under
+    /// GPUI's content.
     pub native_glass: bool,
     /// Native macOS view draws the backdrop (Liquid Glass or native video player).
     pub native_backdrop: bool,
@@ -29,7 +30,6 @@ pub struct Theme {
     pub surface_hover: Hsla,
     pub surface_active: Hsla,
     pub control: Hsla,
-    pub control_hover: Hsla,
     /// Menus: always opaque, whatever is behind them.
     pub popover: Hsla,
     pub border: Hsla,
@@ -52,15 +52,18 @@ pub struct Theme {
 
     /// Primary round button (white in dark mode, near-black in light mode).
     pub primary_button: Hsla,
+    /// Its lower edge, away from the light.
+    pub primary_button_foot: Hsla,
     pub primary_button_fg: Hsla,
 
     pub ring_track: Hsla,
     pub scrim: Hsla,
 
-    /// Fill and edge of drawn glass.
+    /// Drawn glass: what it's filled with, the shine across it and its rim, away
+    /// from the light and where that catches it.
     pub glass_fill: Hsla,
+    pub glass_sheen: Hsla,
     pub glass_rim: Hsla,
-    /// The brighter top edge that catches the "light".
     pub glass_highlight: Hsla,
     /// Darkens native glass in dark mode so text on it stays readable.
     pub glass_tint: Option<Hsla>,
@@ -156,7 +159,6 @@ impl Theme {
                 surface_hover: panel(0x23282e, 0.07),
                 surface_active: panel(0x2a2f35, 0.13),
                 control: panel(0x242a30, 0.09),
-                control_hover: panel(0x2d333a, 0.16),
                 popover: t(0x242a30),
                 border: panel(0x272c32, 0.09),
                 border_strong: panel(0x353b42, 0.22),
@@ -170,13 +172,19 @@ impl Theme {
                 on_accent: on_color(accent),
                 rest: rgb(0x6fd3a0).into(),
                 danger: rgb(0xf0625d).into(),
-                primary_button: rgb(0xf2f4f6).into(),
+                primary_button: rgb(0xfafbfc).into(),
+                primary_button_foot: rgb(0xd3dce6).into(),
                 primary_button_fg: rgb(0x14181d).into(),
                 ring_track: with_alpha(rgb(0xffffff).into(), 0.08),
                 scrim: rgb(0x0b0e11).into(),
-                glass_fill: with_alpha(t(0x1c2126), if translucent { 0.55 } else { 1.0 }),
-                glass_rim: with_alpha(rgb(0xffffff).into(), 0.09),
-                glass_highlight: with_alpha(rgb(0xffffff).into(), 0.22),
+                glass_fill: if translucent {
+                    with_alpha(rgb(0x050a12).into(), 0.34)
+                } else {
+                    t(0x1c2126)
+                },
+                glass_sheen: with_alpha(rgb(0xffffff).into(), 0.05),
+                glass_rim: with_alpha(rgb(0xffffff).into(), 0.07),
+                glass_highlight: with_alpha(rgb(0xffffff).into(), 0.55),
                 glass_tint: Some(with_alpha(rgb(0x0b0e11).into(), 0.3)),
                 selected_bg: if native_glass || drawn_glass {
                     with_alpha(rgb(0xffffff).into(), 0.13)
@@ -206,11 +214,6 @@ impl Theme {
                 } else {
                     t(0xffffff)
                 },
-                control_hover: if translucent {
-                    with_alpha(rgb(0xffffff).into(), 0.9)
-                } else {
-                    t(0xf1f3f5)
-                },
                 popover: t(0xffffff),
                 border: panel(0xe3e6ea, 0.09),
                 border_strong: panel(0xd2d7dd, 0.2),
@@ -224,13 +227,15 @@ impl Theme {
                 on_accent: on_color(accent),
                 rest: rgb(0x2fa86c).into(),
                 danger: rgb(0xd9443f).into(),
-                primary_button: rgb(0x15181c).into(),
+                primary_button: rgb(0x272c33).into(),
+                primary_button_foot: rgb(0x0f1215).into(),
                 primary_button_fg: rgb(0xffffff).into(),
                 ring_track: with_alpha(rgb(0x000000).into(), 0.07),
                 scrim: rgb(0xffffff).into(),
-                glass_fill: with_alpha(t(0xffffff), if translucent { 0.6 } else { 1.0 }),
-                glass_rim: with_alpha(rgb(0x000000).into(), 0.08),
-                glass_highlight: with_alpha(rgb(0xffffff).into(), 0.9),
+                glass_fill: with_alpha(t(0xffffff), if translucent { 0.5 } else { 1.0 }),
+                glass_sheen: with_alpha(rgb(0xffffff).into(), 0.35),
+                glass_rim: with_alpha(rgb(0xffffff).into(), 0.4),
+                glass_highlight: with_alpha(rgb(0xffffff).into(), 1.0),
                 glass_tint: None,
                 selected_bg: if native_glass || drawn_glass {
                     with_alpha(rgb(0xffffff).into(), 0.7)
@@ -258,14 +263,15 @@ impl Theme {
         self.native_glass || self.drawn_glass
     }
 
-    pub fn card_shadow(&self) -> Vec<BoxShadow> {
-        let alpha = if self.is_dark { 0.35 } else { 0.08 };
-        vec![BoxShadow {
-            color: with_alpha(rgb(0x000000).into(), alpha),
-            offset: gpui::point(px(0.), px(8.)),
-            blur_radius: px(24.),
-            spread_radius: px(-6.),
-        }]
+    /// Panes of glass are part of the scene, which bends what's behind them.
+    pub fn bends_glass(&self) -> bool {
+        self.scene && self.liquid()
+    }
+
+    /// Quieter than the rest of the text, but still easy to read with the light in
+    /// the water passing right behind it.
+    pub fn text_wet(&self) -> Hsla {
+        with_alpha(self.text, 0.86)
     }
 
     pub fn popover_shadow(&self) -> Vec<BoxShadow> {

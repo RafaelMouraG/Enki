@@ -5,56 +5,65 @@
 use std::{cell::RefCell, rc::Rc, time::Instant};
 
 use gpui::{
-    canvas, linear_color_stop, linear_gradient, point, prelude::*, px, quad, AnyElement, App,
-    BorderStyle, Bounds, Corners, Edges, ElementId, Pixels, SharedString, Window,
+    canvas, linear_color_stop, linear_gradient, point, prelude::*, px, AnyElement, App, Bounds,
+    Corners, ElementId, Pixels, SharedString, Window,
 };
 
 use crate::{
     motion::Spring,
     theme::{with_alpha, Theme},
-    ui::components::glass_shadow,
+    ui::{components::glass_shadow, glass},
 };
 
 const LEADING: f32 = 5.2;
 const TRAILING: f32 = 2.9;
 const DAMPING: f32 = 0.86;
 
-struct Flow {
+/// A shape on its way from one place to the next.
+pub(super) struct Flow {
     /// Left, top, right and bottom, relative to the group.
     edges: [Spring; 4],
-    /// Which item it's behind, once it has been shown.
-    at: Option<usize>,
+    /// Which item it's at, once it has been shown.
+    item: Option<usize>,
     /// The selected item's place in the window, reported while laying out.
     target: Option<(usize, Bounds<Pixels>)>,
     last: Instant,
 }
 
 impl Flow {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             edges: [Spring::new(0., LEADING, DAMPING); 4],
-            at: None,
+            item: None,
             target: None,
             last: Instant::now(),
         }
     }
 
+    pub(super) fn is_new(&self) -> bool {
+        self.item.is_none()
+    }
+
+    pub(super) fn at(&self) -> [f32; 4] {
+        self.edges.each_ref().map(|edge| edge.value)
+    }
+
     /// Moves towards `goal` and returns whether it's still on the way.
-    fn advance(&mut self, item: usize, goal: [f32; 4], now: Instant, instant: bool) -> bool {
+    pub(super) fn advance(&mut self, item: usize, goal: [f32; 4], now: Instant, instant: bool) -> bool {
         let dt = now.saturating_duration_since(self.last).as_secs_f32();
         self.last = now;
         let moving = self.edges.iter().any(|edge| !edge.settled(0.1));
-        let changed = self.at != Some(item);
-        if instant || self.at.is_none() || !(changed || moving) {
+        let changed = self.item != Some(item);
+        if instant || self.is_new() || !(changed || moving) {
             // Nothing to show off: appearing, or the layout moved.
-            self.at = Some(item);
+            self.item = Some(item);
             for (edge, goal) in self.edges.iter_mut().zip(goal) {
                 edge.jump(goal);
             }
             return false;
         }
         if changed {
-            self.at = Some(item);
+            self.item = Some(item);
             for (ix, edge) in self.edges.iter_mut().enumerate() {
                 // Right and bottom lead when moving forward, left and top when
                 // moving back.
@@ -106,7 +115,7 @@ impl Pill {
             move |group, _, window, _| {
                 let mut flow = flow.borrow_mut();
                 let Some((item, bounds)) = flow.target.take() else {
-                    flow.at = None;
+                    flow.item = None;
                     return;
                 };
                 let relative = bounds - group.origin;
@@ -120,7 +129,7 @@ impl Pill {
                 if flow.advance(item, goal, Instant::now(), theme.reduce_motion) {
                     window.request_animation_frame();
                 }
-                let [left, top, right, bottom] = flow.edges.each_ref().map(|edge| px(edge.value));
+                let [left, top, right, bottom] = flow.at().map(px);
                 let shape = Bounds::from_corners(
                     group.origin + point(left, top),
                     group.origin + point(right.max(left), bottom.max(top)),
@@ -134,56 +143,23 @@ impl Pill {
     }
 }
 
-/// A lit capsule: fill, a hairline around it and a brighter top edge.
+/// A lit capsule on glass.
 fn paint(shape: Bounds<Pixels>, radius: Pixels, theme: &Theme, window: &mut Window) {
-    let (ink, fill, line, sheen, rim) = if theme.is_dark {
-        (gpui::white(), theme.selected_bg, 0.16, 0.08, 0.16)
-    } else {
-        (
-            gpui::black(),
-            with_alpha(gpui::white(), 0.82),
-            0.07,
-            0.0,
-            0.9,
-        )
-    };
-    let corners = Corners::all(radius.min(shape.size.height / 2.));
+    let radius = radius.min(shape.size.height / 2.);
     if theme.is_dark {
+        let corners = Corners::all(radius);
         window.paint_shadows(shape, corners, &glass_shadow(true, 0.2, 0.));
-    }
-    let clear = gpui::transparent_black();
-    window.paint_quad(quad(
-        shape,
-        corners,
-        fill,
-        px(1.),
-        with_alpha(ink, line),
-        BorderStyle::Solid,
-    ));
-    window.paint_quad(quad(
-        shape,
-        corners,
-        linear_gradient(
+        glass::paint_fill(shape, radius, theme.selected_bg, window);
+        let shine = linear_gradient(
             180.,
-            linear_color_stop(with_alpha(gpui::white(), sheen), 0.),
+            linear_color_stop(with_alpha(gpui::white(), 0.08), 0.),
             linear_color_stop(with_alpha(gpui::white(), 0.), 0.6),
-        ),
-        px(0.),
-        clear,
-        BorderStyle::Solid,
-    ));
-    let top_only = Edges {
-        top: px(1.),
-        ..Edges::default()
-    };
-    window.paint_quad(quad(
-        shape,
-        corners,
-        clear,
-        top_only,
-        with_alpha(gpui::white(), rim),
-        BorderStyle::Solid,
-    ));
+        );
+        glass::paint_fill(shape, radius, shine, window);
+    } else {
+        glass::paint_fill(shape, radius, with_alpha(gpui::white(), 0.82), window);
+    }
+    glass::paint_rim(shape, radius, 0.9, theme, window);
 }
 
 #[cfg(test)]

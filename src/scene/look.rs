@@ -2,7 +2,7 @@
 
 use gpui::Hsla;
 
-use crate::color::{self, Oklch};
+use crate::color::Oklch;
 
 type Linear = [f32; 3];
 
@@ -22,6 +22,8 @@ pub struct Look {
     /// The digits, dry and under water.
     pub ink: Linear,
     pub ink_wet: Linear,
+    /// The symbol of the current page, on glass.
+    pub mark: Linear,
     /// Drawn over a background image, `dim` strong.
     pub scrim: Linear,
     pub dim: f32,
@@ -53,6 +55,7 @@ impl Look {
                 glow: tone(0.96, 0.30, lit),
                 ink: tone(0.975, 0.05, 0.0),
                 ink_wet: tone(0.93, 0.26, lit * 0.5),
+                mark: tone(0.875, 0.60, lit),
                 scrim,
                 dim,
             }
@@ -67,23 +70,15 @@ impl Look {
                 glow: tone(0.995, 0.04, lit),
                 ink: tone(0.27, 0.22, shaded * 0.4),
                 ink_wet: tone(0.30, 0.42, 0.0),
+                mark: tone(0.54, 1.0, body),
                 scrim,
                 dim,
             }
         }
     }
 
-    /// What the scene fades towards behind the other pages.
-    pub fn haze(&self) -> Hsla {
-        let mut haze = self.scrim;
-        for (part, air) in haze.iter_mut().zip(self.air_low) {
-            *part = (*part + air) / 2.0;
-        }
-        color::from_linear(haze)
-    }
-
-    fn parts(&self) -> [f32; 29] {
-        let mut out = [0.0; 29];
+    fn parts(&self) -> [f32; 32] {
+        let mut out = [0.0; 32];
         let colors = [
             self.air_top,
             self.air_low,
@@ -94,16 +89,17 @@ impl Look {
             self.ink,
             self.ink_wet,
             self.scrim,
+            self.mark,
         ];
         for (chunk, color) in out.chunks_mut(3).zip(colors) {
             chunk.copy_from_slice(&color);
         }
-        out[27] = self.light;
-        out[28] = self.dim;
+        out[30] = self.light;
+        out[31] = self.dim;
         out
     }
 
-    fn from_parts(p: [f32; 29]) -> Self {
+    fn from_parts(p: [f32; 32]) -> Self {
         let color = |ix: usize| [p[ix * 3], p[ix * 3 + 1], p[ix * 3 + 2]];
         Self {
             air_top: color(0),
@@ -115,8 +111,9 @@ impl Look {
             ink: color(6),
             ink_wet: color(7),
             scrim: color(8),
-            light: p[27],
-            dim: p[28],
+            mark: color(9),
+            light: p[30],
+            dim: p[31],
         }
     }
 

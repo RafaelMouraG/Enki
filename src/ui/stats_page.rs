@@ -480,7 +480,7 @@ fn recent_sessions_card(
                 .items_center()
                 .justify_center()
                 .size(px(26.))
-                .rounded(radius::SM)
+                .rounded_full()
                 .cursor_pointer()
                 .invisible()
                 .group_hover(group.clone(), |s| s.visible())

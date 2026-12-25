@@ -22,7 +22,8 @@ use wgpu::util::{DeviceExt as _, StagingBelt};
 
 use super::{
     beads::MAX_BEADS,
-    glyphs,
+    glass::{Pane, MAX_PANES},
+    glyphs, nav,
     sim::{Kind, Simulation, COLUMNS, MAX_PARTICLES, SLOTS},
     Quality,
 };
@@ -121,7 +122,12 @@ struct FrameData {
     gauge: [f32; 4],
     pointer: [f32; 4],
     misc: [f32; 4],
-    lull: [f32; 4],
+    nav_bar: [f32; 4],
+    nav_look: [f32; 4],
+    nav_lens: [f32; 4],
+    nav_state: [f32; 4],
+    nav_light: [f32; 4],
+    nav_items: [[f32; 4]; nav::ITEMS],
     slots: [[f32; 4]; SLOTS],
     slot_extra: [[f32; 4]; SLOTS],
 }
@@ -144,7 +150,7 @@ fn shader(name: &str) -> String {
             }
         };
     }
-    let embedded = sources!("common", "caustics", "beams", "water", "particles", "blur", "present");
+    let embedded = sources!("common", "caustics", "beams", "water", "particles", "blur", "present", "glass");
     if cfg!(debug_assertions) {
         let path = format!("{}/src/scene/shaders/{name}.wgsl", env!("CARGO_MANIFEST_DIR"));
         return std::fs::read_to_string(path).unwrap_or_else(|_| embedded.to_string());
@@ -206,6 +212,8 @@ pub struct Renderer {
     grids: [wgpu::Buffer; 3],
     sprites: wgpu::Buffer,
     sprites_bind: wgpu::BindGroup,
+    panes: wgpu::Buffer,
+    panes_bind: wgpu::BindGroup,
     base_layout: wgpu::BindGroupLayout,
     one_texture: wgpu::BindGroupLayout,
     two_textures: wgpu::BindGroupLayout,
@@ -227,6 +235,8 @@ pub struct Renderer {
     grow: wgpu::ComputePipeline,
     mip: wgpu::RenderPipeline,
     present: wgpu::RenderPipeline,
+    glass: wgpu::RenderPipeline,
+    nav: wgpu::RenderPipeline,
     targets: Option<Targets>,
     frames: u32,
     /// Carries what changes in every frame.
@@ -327,8 +337,8 @@ impl Renderer {
                 },
             ],
         });
-        let sprites_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("particles"),
+        let list_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("list"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
                 visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
@@ -353,17 +363,19 @@ impl Renderer {
         let pipeline = |file: &str,
                         vertex: &str,
                         fragment: &str,
-                        extra: Option<&wgpu::BindGroupLayout>,
+                        extra: &[&wgpu::BindGroupLayout],
                         format: wgpu::TextureFormat,
                         blend: Option<wgpu::BlendState>,
                         topology: wgpu::PrimitiveTopology| {
-            let source = shader("common") + &shader(file);
+            // Glass shows what the last pass makes of the scene.
+            let before = if file == "glass" { shader("present") } else { String::new() };
+            let source = shader("common") + &before + &shader(file);
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(file),
                 source: wgpu::ShaderSource::Wgsl(source.into()),
             });
             let mut layouts = vec![Some(&base_layout)];
-            layouts.extend(extra.map(Some));
+            layouts.extend(extra.iter().copied().map(Some));
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(file),
                 bind_group_layouts: &layouts,
@@ -423,24 +435,19 @@ impl Renderer {
         };
         let list = wgpu::PrimitiveTopology::TriangleList;
         let strip = wgpu::PrimitiveTopology::TriangleStrip;
-        let one = Some(&one_texture);
-        let caustics = pipeline("caustics", "ray", "light", None, HDR, Some(add), list);
+        let over = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+        let caustics = pipeline("caustics", "ray", "light", &[], HDR, Some(add), list);
         let beams = ["short_beams", "long_beams"].map(|name| compute("beams", name));
-        let two = Some(&two_textures);
-        let tank = pipeline("water", "fullscreen", "tank", two, HDR, None, list);
-        let particles = pipeline(
-            "particles",
-            "sprite",
-            "spark",
-            Some(&sprites_layout),
-            HDR,
-            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-            strip,
-        );
+        let two = [&two_textures];
+        let tank = pipeline("water", "fullscreen", "tank", &two, HDR, None, list);
+        let particles = pipeline("particles", "sprite", "spark", &[&list_layout], HDR, over, strip);
         let shrink = compute("blur", "shrink");
         let grow = compute("blur", "grow");
-        let mip = pipeline("blur", "fullscreen", "mip", one, BACKDROP, None, list);
-        let present = pipeline("present", "fullscreen", "present", two, output, None, list);
+        let mip = pipeline("blur", "fullscreen", "mip", &[&one_texture], BACKDROP, None, list);
+        let present = pipeline("present", "fullscreen", "present", &two, output, None, list);
+        let lists = [&two_textures, &list_layout];
+        let glass = pipeline("glass", "pane", "glass", &lists, output, over, strip);
+        let nav = pipeline("glass", "bar", "nav", &lists, output, over, strip);
 
         let frame = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("frame"),
@@ -448,20 +455,27 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let sprites = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("particles"),
-            size: (size_of::<Sprite>() * (MAX_BEADS + MAX_PARTICLES)) as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let sprites_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("particles"),
-            layout: &sprites_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: sprites.as_entire_binding(),
-            }],
-        });
+        // Things to draw in one go, each with its own values.
+        let things = |label: &str, size: usize| {
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: size as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: &list_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buffer.as_entire_binding(),
+                }],
+            });
+            (buffer, bind)
+        };
+        let (sprites, sprites_bind) =
+            things("particles", size_of::<Sprite>() * (MAX_BEADS + MAX_PARTICLES));
+        let (panes, panes_bind) = things("glass", size_of::<Pane>() * MAX_PANES);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("clamped"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -518,6 +532,8 @@ impl Renderer {
             grids,
             sprites,
             sprites_bind,
+            panes,
+            panes_bind,
             base_layout,
             one_texture,
             two_textures,
@@ -536,6 +552,8 @@ impl Renderer {
             grow,
             mip,
             present,
+            glass,
+            nav,
             targets: None,
             frames: 0,
             data: StagingBelt::new(gpu.device.clone(), 32 << 10),
@@ -773,6 +791,7 @@ impl Renderer {
             }))
             .collect();
         send(&mut self.data, encoder, &self.sprites, bytemuck::cast_slice(&sprites));
+        send(&mut self.data, encoder, &self.panes, bytemuck::cast_slice(&sim.glass));
 
         let look = &sim.look;
         let color = |[r, g, b]: [f32; 3]| [r, g, b, 1.0];
@@ -786,6 +805,13 @@ impl Renderer {
         for (ix, slot) in sim.slots.iter().enumerate() {
             slots[ix] = [slot.from as f32, slot.to as f32, slot.morph, slot.x.value];
             slot_extra[ix] = [slot.opacity.value.clamp(0.0, 1.0), slot.rise, 0.0, 0.0];
+        }
+        let bar = &sim.nav;
+        let [first_x, first_y] = bar.first();
+        let mut nav_items = [[0.0; 4]; nav::ITEMS];
+        for (ix, item) in nav_items.iter_mut().enumerate() {
+            let value = if ix == 0 { bar.left.value } else { 0.0 };
+            *item = [bar.lit[ix].value, bar.motion[ix], bar.hover[ix].value, value];
         }
         let gauge = [
             sim.gauge_x,
@@ -850,7 +876,17 @@ impl Renderer {
                 sim.rain_time,
                 sim.beads[0].opacity.value.clamp(0.0, 1.0),
             ],
-            lull: [sim.lull[0].value, sim.lull[1].value, sim.lull[2].value, 0.0],
+            nav_bar: [bar.at.0, bar.at.1, nav::WIDTH, nav::HEIGHT],
+            nav_look: [nav::WIDTH / 2.0, nav::STEP, first_x, first_y],
+            nav_lens: bar.lens(),
+            nav_state: [
+                bar.clear.value.clamp(0.0, 1.0),
+                1.0,
+                bar.presence.value.clamp(0.0, 1.0),
+                0.0,
+            ],
+            nav_light: color(look.mark),
+            nav_items,
             slots,
             slot_extra,
         };
@@ -892,9 +928,9 @@ impl Renderer {
                 self.fill_mips(&mut encoder, picture, levels);
             }
         }
-        // On the timer the blur is a trace of glow, and what's behind the names of
-        // the sidebar: now and then is enough, but not for a frame that stays.
-        let pause = if sim.lull[1].value > 1.0 { 2 } else { 4 };
+        // On the timer the blur is a trace of glow and what glass compares with: now
+        // and then is enough, but not for a frame that stays.
+        let pause = if sim.glass.is_empty() { 4 } else { 2 };
         let blur = sim.calm.value > 0.004 || sim.resting() || self.frames.is_multiple_of(pause);
         if !fresh {
             self.soften(&mut encoder, targets, true, blur);
@@ -926,6 +962,16 @@ impl Renderer {
             pass.set_bind_group(0, &self.base_bind, &[]);
             pass.set_bind_group(1, &targets.present_bind, &[]);
             pass.draw(0..3, 0..1);
+            if !sim.glass.is_empty() {
+                pass.set_pipeline(&self.glass);
+                pass.set_bind_group(2, &self.panes_bind, &[]);
+                pass.draw(0..4, 0..sim.glass.len() as u32);
+            }
+            if sim.nav.presence.value > 0.004 {
+                pass.set_pipeline(&self.nav);
+                pass.set_bind_group(2, &self.panes_bind, &[]);
+                pass.draw(0..4, 0..1);
+            }
         });
         self.data.finish_and_recall_on_submit(&encoder);
         self.pictures.finish_and_recall_on_submit(&encoder);
@@ -1236,6 +1282,7 @@ mod tests {
         for name in ["caustics", "beams", "water", "particles", "blur", "present"] {
             check(name, format!("{common}\n{}", shader(name)));
         }
+        check("glass", format!("{common}\n{}\n{}", shader("present"), shader("glass")));
     }
 
     #[test]

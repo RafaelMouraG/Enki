@@ -27,7 +27,12 @@ struct Frame {
     gauge: vec4f,         // x, y, radius, opacity
     pointer: vec4f,       // x, y, presence, float grabbed
     misc: vec4f,          // width of a caustics texel, rain, rain clock, beads on the floor
-    lull: vec4f,          // the calm corner at the left: near and far edge, bottom
+    nav_bar: vec4f,       // the bar of pages: left, top, width, height
+    nav_look: vec4f,      // its radius, step between symbols, and where the first one is
+    nav_lens: vec4f,      // center and half size
+    nav_state: vec4f,     // how clear the lens is, its light at rest, opacity of it all
+    nav_light: vec4f,     // the color of what's lit
+    nav_items: array<vec4f, 5>,  // lit, motion, hover, value
     slots: array<vec4f, 8>,      // from, to, morph, x (ems)
     slot_extra: array<vec4f, 8>, // opacity, rise (ems)
 };

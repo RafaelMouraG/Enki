@@ -6,23 +6,23 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    div, ease_in_out, prelude::*, px, Animation, AnimationExt as _, AnyElement, App, Context,
-    FontWeight, MouseButton, SharedString, Window,
+    div, ease_in_out, linear_color_stop, linear_gradient, prelude::*, px, Animation,
+    AnimationExt as _, AnyElement, App, Context, FontWeight, MouseButton, SharedString, Window,
 };
 
 use crate::{
     assets::Icon,
     native::{self, Haptic},
-    scene::{clock_width, Day, Tank},
+    scene::{clock_width, glass::Cut, Day, Tank},
     theme::{clock_font, mix_hsla, tabular_font, with_alpha, Theme},
     timer::Phase,
     ui::{
         components::{
-            ease_out_cubic, glass, glass_shadow, glass_styled, hover_track, icon, icon_sized,
-            liquid_highlights, segmented, ClickHandler, SegmentOption, StyledExt as _,
+            ease_out_cubic, glass_shadow, hover_track, icon, icon_sized, segmented, ClickHandler,
+            SegmentOption, StyledExt as _,
         },
         day::{self, day, Today},
-        gauge, on_model, player,
+        gauge, glass, on_model, player,
         ring::ring,
         root::{faded, RootView, TITLEBAR_HEIGHT},
         Room, Wish,
@@ -30,10 +30,12 @@ use crate::{
 };
 
 const RING: f32 = 300.;
-const PLAYER_RADIUS: gpui::Pixels = px(18.);
-const CONTROLS_H: f32 = 64.;
+/// The button that starts and pauses, with a ring of glass around it, and the ones
+/// next to it.
+const TOGGLE: f32 = 76.;
+const BEZEL: f32 = 9.;
+const SMALL: f32 = 48.;
 const CHIP_H: f32 = 30.;
-const PLAYER_H: f32 = 60.;
 /// Clear of the scale on the right.
 const GAUGE_ROOM: f32 = 84.;
 /// Left free around everything but the clock, which sets its own size.
@@ -77,7 +79,6 @@ pub fn render(
         progress,
         clock_text,
         reduce_motion,
-        has_wallpaper,
         current_task,
         now_playing,
         today,
@@ -92,7 +93,6 @@ pub fn render(
             timer.progress(now),
             enki.clock_text(),
             enki.settings.reduce_motion,
-            enki.wallpaper.is_some(),
             enki.current_task_title().map(str::to_string),
             enki.now_playing.clone(),
             Today {
@@ -113,8 +113,8 @@ pub fn render(
     let main_gap = if avail_h < 580. { 18. } else { 28. };
     // What everything but the clock takes, from the gap below it to the bottom.
     let below_clock = {
-        let extras = [(current_task.is_some(), CHIP_H), (now_playing.is_some(), PLAYER_H)];
-        let mut used = main_gap + CONTROLS_H + 24. + day::HEIGHT + 10.;
+        let extras = [(current_task.is_some(), CHIP_H), (now_playing.is_some(), player::CARD)];
+        let mut used = main_gap + TOGGLE + 24. + day::HEIGHT + 10.;
         let mut gap = main_gap;
         for (_, height) in extras.into_iter().filter(|(shown, _)| *shown) {
             used += gap + height;
@@ -123,7 +123,6 @@ pub fn render(
         used
     };
     let color = theme.phase_color(phase.is_break());
-    let liquid = theme.liquid();
 
     let clock_block: AnyElement = match &tide {
         Some(tide) => {
@@ -183,180 +182,106 @@ pub fn render(
         }
     };
 
-    let mut round = |id: &'static str,
-                     glyph: Icon,
-                     size: f32,
-                     primary: bool,
-                     on_click: ClickHandler|
-     -> AnyElement {
+    let mut round = |id: &'static str, glyph: Icon, on_click: ClickHandler| -> AnyElement {
         let track = hover_track(id, theme.reduce_motion, window, cx);
+        let main = id == "timer-toggle";
+        let size = if main { TOGGLE } else { SMALL };
+        let (ink, glyph_size) = if main {
+            (theme.primary_button_fg, 22.)
+        } else {
+            (theme.text, 18.)
+        };
+        let symbol = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(if main { TOGGLE - 2. * BEZEL } else { SMALL }))
+            .rounded_full();
         let is_dark = theme.is_dark;
-        let r = px(size / 2.);
-        let (bg, fg, hover_bg) = if primary {
-            (
-                theme.primary_button,
-                theme.primary_button_fg,
-                mix_hsla(
-                    theme.primary_button,
-                    if is_dark { gpui::white() } else { gpui::black() },
-                    0.12,
-                ),
-            )
-        } else {
-            (
-                with_alpha(gpui::white(), if is_dark { 0.075 } else { 0.62 }),
-                theme.text,
-                with_alpha(gpui::white(), if is_dark { 0.16 } else { 0.86 }),
-            )
-        };
-        let glassy = liquid && !primary;
-        let border_rest = if primary {
-            with_alpha(gpui::white(), if is_dark { 0.25 } else { 0.12 })
-        } else if is_dark {
-            with_alpha(gpui::white(), 0.16)
-        } else {
-            with_alpha(gpui::black(), 0.1)
-        };
-        let border_hover = if primary {
-            with_alpha(gpui::white(), if is_dark { 0.55 } else { 0.28 })
-        } else if is_dark {
-            with_alpha(gpui::white(), 0.38)
-        } else {
-            with_alpha(gpui::black(), 0.18)
-        };
-        let icon_size = px(if primary { 22. } else { 17. });
-
-        // Visual-only hover layer inside a stationary outer button:
-        // rock-steady glass/icon (zero jitter) and reliable single-click hitbox.
-        let visual = track.animate(
-            div()
-                .relative()
-                .flex()
-                .items_center()
-                .justify_center()
-                .size_full()
-                .rounded_full()
-                .border_1(),
-            230,
-            ease_out_cubic,
-            move |d, t| {
-                let tc = t.clamp(0.0, 1.0);
-                d.map(|d| {
-                    if glassy {
-                        d.bg(with_alpha(
-                            gpui::white(),
-                            if is_dark {
-                                0.03 + 0.12 * tc
-                            } else {
-                                0.22 + 0.36 * tc
-                            },
-                        ))
-                    } else {
-                        d.bg(mix_hsla(bg, hover_bg, tc))
-                    }
-                })
-                .border_color(mix_hsla(border_rest, border_hover, tc))
-                .shadow(glass_shadow(is_dark, if primary { 0.55 } else { 0.28 }, tc))
-                .when(!primary || is_dark, |d| {
-                    d.child(liquid_highlights(
-                        r,
-                        is_dark,
-                        if primary { 0.3 } else { 0.85 },
-                        tc,
+        let (body, foot) = (theme.primary_button, theme.primary_button_foot);
+        let bends = theme.bends_glass();
+        // The glass lights up by itself in the scene. The rest happens here.
+        let symbol = track.animate(symbol, 230, ease_out_cubic, move |d, t| {
+            let t = t.clamp(0., 1.);
+            d.map(|d| match (main, bends) {
+                (true, _) => d
+                    .bg(linear_gradient(
+                        170.,
+                        linear_color_stop(body, 0.35),
+                        linear_color_stop(mix_hsla(foot, body, t), 1.),
                     ))
-                })
-                .child(div().relative().child(icon_sized(glyph, icon_size, fg)))
-            },
-        );
-
+                    .shadow(glass_shadow(is_dark, 0.4, 0.4 * t)),
+                (false, true) => d,
+                (false, false) => d.bg(with_alpha(
+                    gpui::white(),
+                    if is_dark { 0.03 + 0.12 * t } else { 0.22 + 0.36 * t },
+                )),
+            })
+            .child(icon_sized(glyph, px(glyph_size), ink))
+        });
         div()
             .id(id)
             .relative()
             .flex()
             .flex_none()
+            .items_center()
+            .justify_center()
             .size(px(size))
             .rounded_full()
             .cursor_pointer()
             .active(|s| s.opacity(0.84))
             .on_hover(track.on_hover())
             .on_mouse_down(MouseButton::Left, move |_, _, _| {
-                native::haptic(if primary {
+                native::haptic(if main {
                     Haptic::LevelChange
                 } else {
                     Haptic::Generic
                 })
             })
             .on_click(on_click)
-            .when(glassy, |d| d.child(glass_styled(id, r, true, theme)))
-            .child(visual)
+            .child(glass::pane(
+                id,
+                px(size / 2.),
+                Cut::Control,
+                Some(track.lift()),
+                theme,
+            ))
+            .child(symbol)
             .into_any_element()
     };
 
-    let reset_btn = round(
+    let reset = round(
         "timer-reset",
         Icon::RotateCcw,
-        46.,
-        false,
         Box::new(on_model(&model, |m, cx| m.reset_timer(cx))),
     );
-    let toggle_btn = round(
+    let toggle = round(
         "timer-toggle",
         if is_running { Icon::Pause } else { Icon::Play },
-        64.,
-        true,
         Box::new(on_model(&model, |m, cx| m.toggle_timer(cx))),
     );
-    let skip_btn = round(
+    let skip = round(
         "timer-skip",
         Icon::Skip,
-        46.,
-        false,
         Box::new(on_model(&model, |m, cx| m.skip_phase(cx))),
     );
 
     let controls = div()
         .flex()
         .items_center()
-        .gap(px(20.))
-        .child(reset_btn)
-        .child(toggle_btn)
-        .child(skip_btn);
+        .gap(px(18.))
+        .child(reset)
+        .child(toggle)
+        .child(skip);
 
-    let player_card = now_playing.as_ref().map(|np| {
-        let row = player::contents(np, &model, theme, true, window, cx)
-            .relative()
-            .h_full()
-            .pl(px(8.))
-            .pr(px(10.));
-        div()
-            .relative()
-            .flex_none()
-            .min_w(px(300.))
-            .max_w_full()
-            .h(px(PLAYER_H))
-            .rounded(PLAYER_RADIUS)
-            .map(|d| {
-                if liquid {
-                    d.child(glass("player", PLAYER_RADIUS, theme))
-                } else {
-                    d.bg(if has_wallpaper {
-                        with_alpha(theme.surface, 0.86)
-                    } else {
-                        theme.surface
-                    })
-                    .border_1()
-                    .border_color(theme.border_strong)
-                    .shadow(theme.card_shadow())
-                }
-            })
-            .child(row)
-    });
+    let music = now_playing.as_ref();
+    let music = music.map(|np| player::card(np, &model, theme, window, cx));
 
     // The accent is also the water's color, so it can't be the chip's there.
     let wet = tide.is_some();
     let chip_ink = if wet { theme.text } else { theme.accent_text };
     // Left out when it's empty, or there would be a gap above nothing.
-    let has_below = current_task.is_some() || player_card.is_some();
+    let has_below = current_task.is_some() || music.is_some();
     let below = div()
         .flex()
         .flex_col()
@@ -377,12 +302,14 @@ pub fn render(
                         .pl(px(10.))
                         .pr(px(6.))
                         .rounded_full()
-                        .map(|d| match (wet, liquid) {
-                            (true, true) => {
-                                d.child(glass_styled("current-task", px(15.), true, theme))
+                        .map(|d| {
+                            if wet {
+                                let radius = px(CHIP_H / 2.);
+                                let cut = Cut::Panel;
+                                d.child(glass::pane("current-task", radius, cut, None, theme))
+                            } else {
+                                d.bg(theme.accent_soft)
                             }
-                            (true, false) => d.bg(with_alpha(theme.surface, 0.8)),
-                            _ => d.bg(theme.accent_soft),
                         })
                         .text_color(chip_ink)
                         .text_size(px(12.5))
@@ -429,7 +356,7 @@ pub fn render(
                 ),
             )
         })
-        .children(player_card);
+        .children(music);
 
     div()
         .id("timer-page")
@@ -487,7 +414,7 @@ pub fn heading(view: &RootView, window: &mut Window, cx: &mut Context<RootView>)
                 on_click: Box::new(on_model(&model, move |m, cx| m.select_phase(p, cx))),
             })
             .collect();
-        let switch = segmented("phase", &theme, window, cx, phases);
+        let switch = segmented("phase", true, &theme, window, cx, phases);
         return faded(1. - 2. * underway, switch.into_any_element()).into_any_element();
     }
 
@@ -555,15 +482,7 @@ pub fn heading(view: &RootView, window: &mut Window, cx: &mut Context<RootView>)
         .text_size(px(13.))
         .font_weight(FontWeight::MEDIUM)
         .whitespace_nowrap()
-        .map(|d| {
-            if theme.liquid() {
-                d.child(glass_styled("timer-status", px(18.), true, &theme))
-            } else {
-                d.bg(with_alpha(theme.surface, if theme.is_dark { 0.7 } else { 0.85 }))
-                    .border_1()
-                    .border_color(theme.border)
-            }
-        })
+        .child(glass::pane("timer-status", px(18.), Cut::Panel, None, &theme))
         .child(what)
         .child(div().relative().w(px(1.)).h(px(14.)).bg(theme.border_strong))
         .child(extend);

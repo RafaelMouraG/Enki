@@ -2,7 +2,8 @@
 //! and where the interface left room for the digits, and passes on the pointer.
 
 use std::{
-    rc::Rc,
+    cell::RefCell,
+    rc::{Rc, Weak},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -10,7 +11,7 @@ use std::{
 use gpui::{
     canvas, div, point, prelude::*, px, Animation, AnimationExt as _, AnyElement, Context,
     DispatchPhase, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, Pixels, Point,
-    RenderImage, Task, Window,
+    RenderImage, Task, Window, WindowId,
 };
 
 use crate::{
@@ -19,6 +20,23 @@ use crate::{
     state::{self, Enki},
     theme::{display_font, Theme},
 };
+
+/// A window, its scene, and where that starts in there.
+type Behind = (WindowId, Weak<Stage>, Point<Pixels>);
+
+thread_local! {
+    /// The scene of the window whose frame it is, for everything made of glass to
+    /// find while it's painted.
+    static BEHIND: RefCell<Option<Behind>> = const { RefCell::new(None) };
+}
+
+/// The scene behind a window that's being painted, and where it starts in there.
+pub fn behind(window: &Window) -> Option<(Rc<Stage>, Point<Pixels>)> {
+    BEHIND.with_borrow(|behind| {
+        let (id, stage, offset) = behind.as_ref()?;
+        (*id == window.window_handle().window_id()).then_some((stage.upgrade()?, *offset))
+    })
+}
 
 /// Painting frames through GPUI copies them, so those are kept a bit smaller.
 const IMAGE_SCALE: f32 = 1.5;
@@ -89,6 +107,8 @@ impl Water {
             stage
         });
         stage.begin(input);
+        let here = (window.window_handle().window_id(), Rc::downgrade(&stage), offset);
+        BEHIND.set(Some(here));
         stage.set_wall(wall);
         if self.finished.replace(finished).is_some_and(|n| n != finished) {
             stage.send(SceneEvent::Finished);

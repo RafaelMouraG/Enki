@@ -170,7 +170,7 @@ pub fn register(cx: &mut App) {
                 MenuItem::action("Estatísticas", ShowStats),
                 MenuItem::action("Wrapped", ShowWrapped),
                 MenuItem::separator(),
-                MenuItem::action("Abrir/recolher barra lateral", ToggleSidebar),
+                MenuItem::action("Mostrar/recolher barra lateral", ToggleSidebar),
                 MenuItem::action("Modo mini", ToggleMini),
             ],
         },

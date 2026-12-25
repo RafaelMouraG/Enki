@@ -1,9 +1,8 @@
 //! Settings, laid out like Zeron's: section title, labeled cards of rows.
 
 use gpui::{
-    anchored, deferred, div, img, linear_color_stop, linear_gradient, prelude::*, px, AnyElement,
-    App, Context, Corner, Div, Entity, FontWeight, Hsla, ImageSource, ObjectFit, PathPromptOptions,
-    SharedString, Window,
+    div, img, linear_color_stop, linear_gradient, prelude::*, px, AnyElement, App, Context, Div,
+    Entity, FontWeight, Hsla, ImageSource, ObjectFit, PathPromptOptions, SharedString, Window,
 };
 
 use crate::{
@@ -12,13 +11,17 @@ use crate::{
     notify,
     scene::{self, Look, Quality},
     settings::{Accent, BackgroundEffect, ColorScheme, Glass, Settings, Sound},
-    state::{Enki, SettingsSection},
+    state::{Enki, Page, SettingsSection},
     theme::{display_font, radius, with_alpha, Theme},
     ui::{
         components::{
-            button, card, icon, icon_sized, keycap, page_title, section_label, setting_row, slider,
-            stepper, toggle, ButtonKind, StyledExt as _, SurfaceExt as _, SLIDER_WIDTH,
+            button, card, icon, icon_sized, keycap, section_label, segmented, setting_row,
+            ButtonKind, ClickHandler, SegmentOption, StyledExt as _, SurfaceExt as _,
         },
+        controls::{slider, stepper, toggle, SLIDER_WIDTH},
+        glass,
+        menu::{choices, dropdown},
+        on_model,
         root::RootView,
         scrolling, Room,
     },
@@ -76,10 +79,8 @@ fn stop_slider(
     slider_width: f32,
     apply: fn(&mut Settings, u32),
     model: &Entity<Enki>,
-    window: &mut Window,
-    cx: &mut App,
+    theme: &Theme,
 ) -> AnyElement {
-    let theme = Theme::get(cx).clone();
     let ix = stops
         .values
         .iter()
@@ -105,9 +106,7 @@ fn stop_slider(
             stops.values.len(),
             ix,
             slider_width,
-            &theme,
-            window,
-            cx,
+            theme,
             move |ix, cx| {
                 let value = stops.values[ix];
                 model.update(cx, |m, cx| m.update_settings(cx, |s| apply(s, value)));
@@ -129,16 +128,34 @@ pub fn render(
     let content: Vec<AnyElement> = match section {
         SettingsSection::General => general(view, window, cx),
         SettingsSection::Appearance => appearance(view, inner_w, slider_w, window, cx),
-        SettingsSection::Timer => timer(view, slider_w, window, cx),
+        SettingsSection::Timer => timer(view, slider_w, cx),
         SettingsSection::Notifications => notifications(view, window, cx),
         SettingsSection::Shortcuts => shortcuts(cx),
     };
-    let theme = Theme::get(cx);
-    let contents = div()
-        .gap(px(8.))
-        .child(page_title(theme, section.label()).pb(px(12.)))
-        .children(content);
+    let contents = div().gap(px(8.)).children(content);
     scrolling("settings-page", room, &view.scroll, contents)
+}
+
+/// The middle of the title bar: from section to section.
+pub fn heading(
+    view: &RootView,
+    current: SettingsSection,
+    window: &mut Window,
+    cx: &mut Context<RootView>,
+) -> AnyElement {
+    let theme = Theme::get(cx).clone();
+    let sections = SettingsSection::ALL
+        .into_iter()
+        .map(|section| SegmentOption {
+            label: section.label().into(),
+            icon: None,
+            selected: section == current,
+            on_click: Box::new(on_model(&view.model, move |m, cx| {
+                m.navigate(Page::Settings(section), cx)
+            })),
+        })
+        .collect();
+    segmented("settings-sections", true, &theme, window, cx, sections).into_any_element()
 }
 
 fn general(view: &mut RootView, window: &mut Window, cx: &mut Context<RootView>) -> Vec<AnyElement> {
@@ -146,7 +163,14 @@ fn general(view: &mut RootView, window: &mut Window, cx: &mut Context<RootView>)
     let theme = Theme::get(cx).clone();
     let theme = &theme;
     let s = model.read(cx).settings.clone();
-    let goal = s.daily_goal;
+    let step = |possible: bool, by: i32| -> Option<ClickHandler> {
+        let step = set(&model, move |s| {
+            s.daily_goal = s.daily_goal.saturating_add_signed(by).clamp(1, 24)
+        });
+        possible.then(|| Box::new(step) as ClickHandler)
+    };
+    let steps = (step(s.daily_goal > 1, -1), step(s.daily_goal < 24, 1));
+    let goal = stepper("goal", s.daily_goal.to_string(), steps, theme, window, cx);
     let clear_music_btn = button(
         "clear-music-history",
         "Limpar",
@@ -230,15 +254,7 @@ fn general(view: &mut RootView, window: &mut Window, cx: &mut Context<RootView>)
                 false,
                 "Meta diária",
                 Some("Quantos pomodoros você quer completar por dia.".into()),
-                stepper(
-                    "goal",
-                    format!("{goal}"),
-                    theme,
-                    set(&model, |s| {
-                        s.daily_goal = s.daily_goal.saturating_sub(1).max(1)
-                    }),
-                    set(&model, |s| s.daily_goal = (s.daily_goal + 1).min(24)),
-                ),
+                goal,
             ))
             .into_any_element(),
         section_label(theme, "Sobre").pt(px(20.)).into_any_element(),
@@ -258,17 +274,18 @@ fn general(view: &mut RootView, window: &mut Window, cx: &mut Context<RootView>)
 /// the left and right corners are the preview's own.
 fn tank_preview(dark: bool, ends: (bool, bool), width: f32, theme: &Theme) -> Div {
     let colors = Look::new(theme.accent, dark, theme.scrim, 0.);
-    let [air_top, air_low, shallow, deep, ink] = [
+    let [air_top, air_low, shallow, deep, ink, mark] = [
         colors.air_top,
         colors.air_low,
         colors.shallow,
         colors.deep,
         colors.ink,
+        colors.mark,
     ]
     .map(from_linear);
     let corner = radius::LG;
-    // The little sidebar goes first when there's no room next to the clock.
-    let sidebar = ends.0 && width >= 84.;
+    // The little bar goes first when there's no room next to the clock.
+    let bar = ends.0 && width >= 84.;
     let digits = (width * 0.36).clamp(18., 30.);
     let round = move |d: Div, top: bool, bottom: bool| {
         d.when(top && ends.0, |d| d.rounded_tl(corner))
@@ -300,28 +317,33 @@ fn tank_preview(dark: bool, ends: (bool, bool), width: f32, theme: &Theme) -> Di
                     linear_color_stop(deep, 1.),
                 )),
         )
-        .when(sidebar, |d| {
-            let mark = |ix: usize, width: f32, alpha: f32| {
+        .when(bar, |d| {
+            let dot = |ix: usize| {
+                let lit = ix == 0;
+                let (size, color) = if lit { (6., mark) } else { (3., with_alpha(ink, 0.6)) };
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(px(8.))
+                    .child(div().size(px(size)).rounded_full().bg(color))
+            };
+            d.child(
                 div()
                     .absolute()
                     .left(px(9.))
-                    .top(px(16. + 3. * ix as f32))
-                    .w(px(width))
-                    .h(px(1.))
-                    .bg(with_alpha(ink, alpha))
-            };
-            let marks = (1..=16).map(|ix| match ix % 4 {
-                0 => mark(ix, 7., 0.55),
-                _ => mark(ix, 4., 0.3),
-            });
-            let pearl = div()
-                .absolute()
-                .left(px(18.))
-                .top(px(13.5))
-                .size(px(6.))
-                .rounded_full()
-                .bg(if dark { ink } else { deep });
-            d.children(marks).child(mark(0, 11., 0.9)).child(pearl)
+                    .top(px(31.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .p(px(2.))
+                    .rounded_full()
+                    .bg(with_alpha(if dark { gpui::black() } else { gpui::white() }, 0.3))
+                    .border_1()
+                    .border_color(with_alpha(gpui::white(), if dark { 0.4 } else { 0.9 }))
+                    .children((0..5).map(dot)),
+            )
         })
         .child(
             div()
@@ -405,116 +427,6 @@ fn scheme_tile(
                 .child(label),
         )
         .on_click(set(model, move |s| s.color_scheme = scheme))
-        .into_any_element()
-}
-
-/// A Zeron-style dropdown: a pill button that opens a small menu below it.
-fn dropdown<T: Copy + PartialEq + 'static>(
-    id: &'static str,
-    view: &RootView,
-    cx: &mut Context<RootView>,
-    current: T,
-    options: &[(T, &'static str)],
-    on_select: impl Fn(T, &mut App) + Clone + 'static,
-) -> AnyElement {
-    let open = view.open_menu.as_ref().map(|m| m.as_ref()) == Some(id);
-    let theme = Theme::get(cx).clone();
-    let current_label = options
-        .iter()
-        .find(|(v, _)| *v == current)
-        .map(|(_, l)| *l)
-        .unwrap_or("");
-
-    let trigger = div()
-        .id(SharedString::from(format!("{id}-trigger")))
-        .flex()
-        .items_center()
-        .gap(px(10.))
-        .h(px(34.))
-        .pl(px(14.))
-        .pr(px(10.))
-        .rounded(radius::MD)
-        .bg(theme.control)
-        .border_1()
-        .border_color(if open {
-            theme.accent
-        } else {
-            theme.border_strong
-        })
-        .cursor_pointer()
-        .text_size(px(13.5))
-        .text_color(theme.text)
-        .hover(|s| s.bg(theme.control_hover))
-        .child(current_label)
-        .child(icon_sized(Icon::ChevronDown, px(14.), theme.text_muted))
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.open_menu = if this.open_menu.as_ref().map(|m| m.as_ref()) == Some(id) {
-                None
-            } else {
-                Some(id.into())
-            };
-            cx.notify();
-        }));
-
-    let menu = open.then(|| {
-        let items = options.iter().map(|(value, label)| {
-            let value = *value;
-            let selected = value == current;
-            let on_select = on_select.clone();
-            let hover = theme.surface_hover;
-            div()
-                .id(SharedString::from(format!("{id}-{label}")))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(16.))
-                .h(px(32.))
-                .px(px(10.))
-                .rounded(radius::SM)
-                .cursor_pointer()
-                .text_size(px(13.5))
-                .text_color(theme.text)
-                .hover(move |s| s.bg(hover))
-                .child(*label)
-                .when(selected, |d| {
-                    d.child(icon_sized(Icon::Check, px(14.), theme.accent_text))
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.open_menu = None;
-                    on_select(value, cx);
-                    cx.notify();
-                }))
-        });
-        div().absolute().top(px(40.)).right_0().child(
-            deferred(
-                anchored().anchor(Corner::TopRight).snap_to_window().child(
-                    div()
-                        .id(SharedString::from(format!("{id}-menu")))
-                        .occlude()
-                        .flex()
-                        .flex_col()
-                        .min_w(px(200.))
-                        .p(px(4.))
-                        .rounded(radius::MD)
-                        .bg(theme.popover)
-                        .border_1()
-                        .border_color(theme.border_strong)
-                        .shadow(theme.popover_shadow())
-                        .children(items)
-                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                            this.open_menu = None;
-                            cx.notify();
-                        })),
-                ),
-            )
-            .with_priority(1),
-        )
-    });
-
-    div()
-        .relative()
-        .child(trigger)
-        .children(menu)
         .into_any_element()
 }
 
@@ -635,16 +547,11 @@ fn appearance(
         ));
 
     let quality_model = model.clone();
-    let quality = dropdown(
-        "water-quality",
-        view,
-        cx,
-        s.water_quality,
-        &Quality::ALL.map(|q| (q, q.label())),
-        move |q, cx| {
-            quality_model.update(cx, |m, cx| m.update_settings(cx, |s| s.water_quality = q))
-        },
-    );
+    let qualities = Quality::ALL.map(|q| (q, q.label()));
+    let qualities = choices(s.water_quality, &qualities, move |q, cx| {
+        quality_model.update(cx, |m, cx| m.update_settings(cx, |s| s.water_quality = q))
+    });
+    let quality = dropdown("water-quality", view, qualities, window, cx);
     let water = card("settings-card-water", theme)
         .child(setting_row(
             theme,
@@ -684,27 +591,16 @@ fn appearance(
         });
 
     let glass_model = model.clone();
-    let glass = dropdown(
-        "glass",
-        view,
-        cx,
-        s.glass,
-        &Glass::ALL.map(|g| (g, g.label())),
-        move |g, cx| glass_model.update(cx, |m, cx| m.update_settings(cx, |s| s.glass = g)),
-    );
+    let glasses = choices(s.glass, &Glass::ALL.map(|g| (g, g.label())), move |g, cx| {
+        glass_model.update(cx, |m, cx| m.update_settings(cx, |s| s.glass = g))
+    });
+    let glass = dropdown("glass", view, glasses, window, cx);
     let effect_model = model.clone();
-    let effect = dropdown(
-        "effect",
-        view,
-        cx,
-        s.background_effect,
-        &BackgroundEffect::ALL.map(|e| (e, e.label())),
-        move |e, cx| {
-            effect_model.update(cx, |m, cx| {
-                m.update_settings(cx, |s| s.background_effect = e)
-            })
-        },
-    );
+    let effects = BackgroundEffect::ALL.map(|e| (e, e.label()));
+    let effects = choices(s.background_effect, &effects, move |e, cx| {
+        effect_model.update(cx, |m, cx| m.update_settings(cx, |s| s.background_effect = e))
+    });
+    let effect = dropdown("effect", view, effects, window, cx);
 
     let pick_image = {
         let model = model.clone();
@@ -754,10 +650,10 @@ fn appearance(
             .flex_none()
             .items_center()
             .justify_center()
+            .relative()
             .size(px(40.))
-            .rounded(radius::MD)
-            .bg(theme.surface_active)
-            .child(icon_sized(Icon::Image, px(18.), theme.text_muted))
+            .child(glass::knob(radius::MD, false, None, theme))
+            .child(div().relative().child(icon_sized(Icon::Image, px(18.), theme.text_muted)))
             .into_any_element(),
     };
     let theme_ref = theme;
@@ -834,8 +730,7 @@ fn appearance(
         slider_w,
         |s, v| s.background_dim = v as u8,
         &model,
-        window,
-        cx,
+        theme,
     );
     let material = card("settings-card-4", theme)
         .child(setting_row(
@@ -843,12 +738,12 @@ fn appearance(
             true,
             "Vidro",
             Some(match s.glass {
-                Glass::Liquid if crate::native::glass_supported() => {
-                    "Cartões e controles de vidro do sistema, que refratam o fundo.".into()
+                Glass::Liquid if theme.scene => {
+                    "Barra, botões e menus de vidro, que entortam a água e a luz.".into()
                 }
                 Glass::Liquid => "Cartões e controles com bordas de vidro.".into(),
                 Glass::Translucent => {
-                    "Cartões translúcidos sobre o fundo, sem efeitos do sistema.".into()
+                    "Cartões translúcidos sobre o fundo, sem reflexos.".into()
                 }
                 Glass::Solid => "Superfícies opacas.".into(),
             }),
@@ -905,22 +800,17 @@ fn appearance(
     ]
 }
 
-fn timer(
-    view: &mut RootView,
-    slider_w: f32,
-    window: &mut Window,
-    cx: &mut Context<RootView>,
-) -> Vec<AnyElement> {
+fn timer(view: &RootView, slider_w: f32, cx: &App) -> Vec<AnyElement> {
     let model = view.model.clone();
     let s = model.read(cx).settings.clone();
+    let theme = Theme::get(cx);
     let focus = stop_slider(
         &FOCUS_STOPS,
         s.focus_minutes,
         slider_w,
         |s, v| s.focus_minutes = v,
         &model,
-        window,
-        cx,
+        theme,
     );
     let short = stop_slider(
         &SHORT_STOPS,
@@ -928,8 +818,7 @@ fn timer(
         slider_w,
         |s, v| s.short_break_minutes = v,
         &model,
-        window,
-        cx,
+        theme,
     );
     let long = stop_slider(
         &LONG_STOPS,
@@ -937,8 +826,7 @@ fn timer(
         slider_w,
         |s, v| s.long_break_minutes = v,
         &model,
-        window,
-        cx,
+        theme,
     );
     let every = stop_slider(
         &EVERY_STOPS,
@@ -946,10 +834,8 @@ fn timer(
         slider_w,
         |s, v| s.long_break_every = v,
         &model,
-        window,
-        cx,
+        theme,
     );
-    let theme = Theme::get(cx);
     let presets = [
         ("preset-classic", "Clássico", 25, 5, 15),
         ("preset-deep", "Profundo", 50, 10, 20),
@@ -969,19 +855,17 @@ fn timer(
                 let hover = theme.surface_hover;
                 div()
                     .id(id)
+                    .relative()
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_w(px(120.))
                     .gap(px(4.))
-                    .px(px(14.))
+                    .px(px(16.))
                     .py(px(12.))
                     .rounded(radius::LG)
-                    .relative()
                     .surface(format!("{id}-glass"), radius::LG, theme)
-                    .when(active, |d| d.bg(theme.accent_soft))
-                    .border_1()
-                    .border_color(if active { theme.accent } else { theme.border })
+                    .when(active, |d| d.child(glass::lit(radius::LG, theme)))
                     .cursor_pointer()
                     .when(!active, |d| d.hover(move |s| s.bg(hover)))
                     .child(
@@ -1091,17 +975,11 @@ fn notifications(
     let model = view.model.clone();
     let s = model.read(cx).settings.clone();
     let sound_model = model.clone();
-    let sound = dropdown(
-        "sound",
-        view,
-        cx,
-        s.sound,
-        &Sound::ALL.map(|v| (v, v.label())),
-        move |v, cx| {
-            notify::play(v);
-            sound_model.update(cx, |m, cx| m.update_settings(cx, |s| s.sound = v));
-        },
-    );
+    let sounds = choices(s.sound, &Sound::ALL.map(|v| (v, v.label())), move |v, cx| {
+        notify::play(v);
+        sound_model.update(cx, |m, cx| m.update_settings(cx, |s| s.sound = v));
+    });
+    let sound = dropdown("sound", view, sounds, window, cx);
     let theme = Theme::get(cx).clone();
     let theme = &theme;
     let test_btn = button(
@@ -1163,7 +1041,7 @@ fn shortcuts(cx: &mut Context<RootView>) -> Vec<AnyElement> {
         ("Wrapped", vec![cmd.into(), "4".into()]),
         ("Nova tarefa", vec![cmd.into(), "N".into()]),
         (
-            "Abrir/recolher barra lateral",
+            "Mostrar/recolher a barra lateral",
             vec![cmd.into(), "B".into()],
         ),
         ("Modo mini", vec![cmd.into(), "⇧".into(), "M".into()]),

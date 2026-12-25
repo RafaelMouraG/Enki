@@ -10,10 +10,10 @@ use gpui::{
 
 use crate::{
     native::{self, Haptic},
-    scene::{GaugeBox, Tank, GAUGE_MINUTES},
+    scene::{glass::Cut, GaugeBox, Tank, GAUGE_MINUTES},
     state::Enki,
     theme::{tabular_font, with_alpha, Theme},
-    ui::{components::glass_styled, water::Tide},
+    ui::{glass, water::Tide},
 };
 
 /// Width of the strip that shows the scale and can be dragged.
@@ -176,13 +176,7 @@ pub fn gauge(
             .whitespace_nowrap()
             .text_size(px(12.5))
             .text_color(theme.text)
-            .map(|d| {
-                if theme.liquid() {
-                    d.child(glass_styled("gauge-hint", px(14.), true, theme))
-                } else {
-                    d.bg(theme.popover)
-                }
-            })
+            .child(glass::pane("gauge-hint", px(14.), Cut::Panel, None, theme))
             .child(div().relative().child("Arraste"))
     });
     div()

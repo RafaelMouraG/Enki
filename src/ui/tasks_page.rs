@@ -11,10 +11,11 @@ use crate::{
     store::Task,
     theme::{radius, with_alpha, Theme},
     ui::{
-        components::StyledExt as _,
         components::{
-            button, card, icon, icon_sized, page_title, section_label, ButtonKind, SurfaceExt as _,
+            button, card, icon, icon_sized, page_title, section_label, ButtonKind, ClickHandler,
+            StyledExt as _, SurfaceExt as _,
         },
+        controls::stepper,
         drops::drops,
         on_model,
         root::RootView,
@@ -57,95 +58,24 @@ pub fn render(
         ),
     };
 
-    let hover_bg = theme.surface_hover;
-    let dec_enabled = new_estimate > 1;
-    let inc_enabled = new_estimate < 99;
-    let estimate_picker = div()
+    let step = |possible: bool, by: i32, cx: &mut Context<RootView>| -> Option<ClickHandler> {
+        let step = cx.listener(move |this: &mut RootView, _: &ClickEvent, _, cx| {
+            this.new_task_estimate = this.new_task_estimate.saturating_add_signed(by).clamp(1, 99);
+            cx.notify();
+        });
+        possible.then(|| Box::new(step) as ClickHandler)
+    };
+    let steps = (step(new_estimate > 1, -1, cx), step(new_estimate < 99, 1, cx));
+    let several = new_estimate > 1;
+    let ink = if several { theme.accent_text } else { theme.text_faint };
+    let count = div()
         .flex()
-        .flex_none()
         .items_center()
-        .gap(px(2.))
-        .px(px(4.))
-        .h(px(28.))
-        .rounded(radius::SM)
-        .bg(theme.control)
-        .child(
-            div()
-                .id("new-est-dec")
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(20.))
-                .rounded(radius::SM)
-                .when(dec_enabled, |d| {
-                    d.cursor_pointer()
-                        .hover(move |s| s.bg(hover_bg))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.new_task_estimate =
-                                this.new_task_estimate.saturating_sub(1).max(1);
-                            cx.notify();
-                        }))
-                })
-                .child(icon_sized(
-                    Icon::Minus,
-                    px(12.),
-                    if dec_enabled {
-                        theme.text_muted
-                    } else {
-                        theme.text_faint.opacity(0.45)
-                    },
-                )),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .px(px(4.))
-                .text_size(px(12.5))
-                .font(crate::theme::tabular_font())
-                .text_color(if new_estimate > 1 {
-                    theme.text
-                } else {
-                    theme.text_muted
-                })
-                .child(icon_sized(
-                    Icon::DropFill,
-                    px(13.),
-                    if new_estimate > 1 {
-                        theme.accent_text
-                    } else {
-                        theme.text_faint
-                    },
-                ))
-                .child(new_estimate.to_string()),
-        )
-        .child(
-            div()
-                .id("new-est-inc")
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(20.))
-                .rounded(radius::SM)
-                .when(inc_enabled, |d| {
-                    d.cursor_pointer()
-                        .hover(move |s| s.bg(hover_bg))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.new_task_estimate = (this.new_task_estimate + 1).min(99);
-                            cx.notify();
-                        }))
-                })
-                .child(icon_sized(
-                    Icon::Plus,
-                    px(12.),
-                    if inc_enabled {
-                        theme.text_muted
-                    } else {
-                        theme.text_faint.opacity(0.45)
-                    },
-                )),
-        );
+        .gap(px(5.))
+        .when(!several, |d| d.text_color(theme.text_muted))
+        .child(icon_sized(Icon::DropFill, px(13.), ink))
+        .child(new_estimate.to_string());
+    let estimate_picker = stepper("new-est", count, steps, &theme, window, cx);
 
     let add_row = div()
         .relative()
@@ -153,8 +83,9 @@ pub fn render(
         .flex_shrink_0()
         .items_center()
         .gap(px(10.))
-        .h(px(48.))
-        .px(px(14.))
+        .h(px(50.))
+        .pl(px(16.))
+        .pr(px(if compact { 8. } else { 16. }))
         .rounded(radius::LG)
         .surface("tasks-add", radius::LG, &theme)
         .border_1()
@@ -272,6 +203,9 @@ pub fn render(
                 .px(px(14.))
                 .when(!first, |d| d.border_t_1().border_color(theme.border))
                 .when(selected, |d| d.bg(theme.accent_soft.opacity(0.45)))
+                // The card doesn't clip its corners.
+                .when(first, |d| d.rounded_t(radius::LG))
+                .when(last, |d| d.rounded_b(radius::LG))
                 .child(check)
                 .child(title_slot)
                 .child(
@@ -297,7 +231,7 @@ pub fn render(
                     .items_center()
                     .justify_center()
                     .size(px(22.))
-                    .rounded(radius::SM)
+                    .rounded_full()
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover_bg))
                     .child(icon_sized(glyph, px(12.), theme.text_muted))
@@ -443,7 +377,7 @@ pub fn render(
                     .items_center()
                     .justify_center()
                     .size(px(22.))
-                    .rounded(radius::SM)
+                    .rounded_full()
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover_bg))
                     .child(icon_sized(Icon::ChevronUp, px(13.), theme.text_muted))
@@ -460,7 +394,7 @@ pub fn render(
                     .items_center()
                     .justify_center()
                     .size(px(22.))
-                    .rounded(radius::SM)
+                    .rounded_full()
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover_bg))
                     .child(icon_sized(Icon::ChevronDown, px(13.), theme.text_muted))
@@ -486,7 +420,7 @@ pub fn render(
                 .items_center()
                 .justify_center()
                 .size(px(24.))
-                .rounded(radius::SM)
+                .rounded_full()
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg))
                 .child(icon_sized(Icon::Pencil, px(13.), theme.text_muted))
@@ -505,7 +439,7 @@ pub fn render(
                 .items_center()
                 .justify_center()
                 .size(px(26.))
-                .rounded(radius::SM)
+                .rounded_full()
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg))
                 .child(
@@ -532,6 +466,9 @@ pub fn render(
             .px(px(14.))
             .when(!first, |d| d.border_t_1().border_color(theme.border))
             .when(selected, |d| d.bg(theme.accent_soft.opacity(0.45)))
+                // The card doesn't clip its corners.
+                .when(first, |d| d.rounded_t(radius::LG))
+                .when(last, |d| d.rounded_b(radius::LG))
             .relative()
             .child(check)
             .child(title_slot)

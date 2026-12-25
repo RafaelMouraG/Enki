@@ -52,7 +52,6 @@ icons! {
     Monitor => "monitor",
     Moon => "moon",
     Music => "music",
-    PanelLeft => "panel-left",
     Pause => "pause",
     Pencil => "pencil",
     Play => "play",

@@ -117,7 +117,7 @@ pub fn day(
             .font(tabular_font())
             .whitespace_nowrap()
             .text_color(if tide.is_some() {
-                with_alpha(theme.text, 0.86)
+                theme.text_wet()
             } else {
                 theme.text_muted
             })

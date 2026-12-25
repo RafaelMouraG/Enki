@@ -51,6 +51,7 @@ pub fn render(
 
     let period_switcher = segmented(
         "wrapped-period",
+        false,
         &theme,
         window,
         cx,
@@ -67,6 +68,7 @@ pub fn render(
 
     let scope_switcher = segmented(
         "wrapped-scope",
+        false,
         &theme,
         window,
         cx,

@@ -1,16 +1,18 @@
 pub mod components;
+mod controls;
 mod day;
 mod drops;
 mod gauge;
+pub mod glass;
+mod menu;
 pub mod mini;
-mod pearl;
+mod nav;
 mod pill;
 mod player;
 mod pond;
 pub mod ring;
 pub mod root;
 mod settings_page;
-mod sidebar;
 mod stats_page;
 mod tasks_page;
 pub mod text_input;
@@ -47,34 +49,30 @@ pub struct Room {
 pub struct Wish {
     /// How wide its contents would like to be.
     pub inner: f32,
-    /// What it keeps free on the right next to an open sidebar.
+    /// What it keeps free on the right, whatever happens on the left.
     pub right: f32,
 }
 
 impl Wish {
-    /// `size` is the window's and `slide` how far the sidebar has opened.
+    /// `size` is the window's and `slide` how far out the bar of pages is.
     pub fn room(self, size: (f32, f32), slide: f32) -> Room {
-        let (closed, opened) = (self.settled(size, false), self.settled(size, true));
-        let between = |of: fn(&Room) -> f32| lerp(of(&closed), of(&opened), slide);
+        let (without, with) = (self.settled(size, false), self.settled(size, true));
+        let between = |of: fn(&Room) -> f32| lerp(of(&without), of(&with), slide);
         Room {
             left: between(|room| room.left),
             right: between(|room| room.right),
             width: between(|room| room.width),
-            height: opened.height,
+            height: with.height,
             start: between(|room| room.start),
             inner: between(|room| room.inner),
         }
     }
 
-    fn settled(self, (window, height): (f32, f32), open: bool) -> Room {
-        let (left, right) = if open {
-            // In the middle of the window as long as it doesn't run into the names.
-            let left = sidebar::NAMES;
-            let right = window - left - self.inner - 2. * PAD;
-            (left, right.min(left).max(self.right))
-        } else {
-            (sidebar::MARKS, sidebar::MARKS)
-        };
+    fn settled(self, (window, height): (f32, f32), bar: bool) -> Room {
+        let left = if bar { nav::ROOM } else { self.right };
+        // In the middle of the window as long as it doesn't run into the bar.
+        let right = window - left - self.inner - 2. * PAD;
+        let right = right.min(left).max(self.right);
         let width = (window - left - right).max(200.);
         let pad = match width {
             _ if width < 520. => 0.5 * PAD,
@@ -143,28 +141,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pages_stay_in_the_middle_until_they_reach_the_names() {
+    fn pages_stay_in_the_middle_until_they_reach_the_bar() {
         let page = Wish {
             inner: 756.,
             right: 0.,
         };
+        let clock = Wish { right: 84., ..page };
         let at = |width: f32, slide: f32| page.room((width, 740.), slide);
-        for width in [640., 1100., 1400.] {
-            let room = at(width, 0.);
-            assert_eq!(room.left, room.right, "closed, it's always in the middle");
+        for width in [640., 960., 1400.] {
+            for wish in [page, clock] {
+                let room = wish.room((width, 740.), 0.);
+                assert_eq!(room.left, room.right, "without the bar it's always in the middle");
+            }
         }
         let wide = at(1400., 1.);
-        assert_eq!((wide.left, wide.right), (sidebar::NAMES, sidebar::NAMES));
+        assert_eq!((wide.left, wide.right), (nav::ROOM, nav::ROOM));
         assert_eq!((wide.inner, wide.start), (756., (1400. - 756.) / 2.));
-        let close = at(1100., 1.);
-        assert_eq!((close.inner, close.start), (756., sidebar::NAMES + PAD));
+        let close = at(940., 1.);
+        assert_eq!((close.inner, close.start), (756., nav::ROOM + PAD));
         let narrow = at(700., 1.);
-        assert_eq!((narrow.right, narrow.width), (0., 700. - sidebar::NAMES));
-        assert!(narrow.inner < narrow.width && narrow.start > sidebar::NAMES);
+        assert_eq!((narrow.right, narrow.width), (0., 700. - nav::ROOM));
+        assert!(narrow.inner < narrow.width && narrow.start > nav::ROOM);
 
         let halfway = at(700., 0.5);
         assert!(halfway.start > at(700., 0.).start && halfway.start < narrow.start);
-        let clock = Wish { right: 84., ..page };
         assert_eq!(clock.room((700., 740.), 1.).right, 84.);
     }
 

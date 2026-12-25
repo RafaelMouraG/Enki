@@ -3,11 +3,11 @@
 //! interface never waits for the GPU.
 //!
 //! Each GPUI frame describes what it wants with [`Stage::begin`], fills in where
-//! the digits, the scale and the beads ended up while painting, and hands it over
-//! with [`Stage::commit`].
+//! the digits, the scale, the beads and every pane of glass ended up while painting,
+//! and hands it over with [`Stage::commit`].
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     path::PathBuf,
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
     thread,
@@ -18,7 +18,9 @@ use gpui::{ImageId, RenderImage};
 use image::{Frame, RgbaImage};
 
 use super::{
+    glass::Pane,
     gpu::{Backdrop, Gpu, Offscreen, Renderer},
+    nav::NavBox,
     sim::Simulation,
     BeadsBox, ClockState, DigitsBox, GaugeBox, Quality, SceneEvent, SceneInput,
 };
@@ -66,6 +68,7 @@ impl Wall {
 
 struct Mailbox {
     input: SceneInput,
+    glass: Vec<Pane>,
     events: Vec<SceneEvent>,
     wall: Option<Wall>,
     /// Something arrived since the last frame.
@@ -112,7 +115,10 @@ pub struct Stage {
     shared: Arc<Shared>,
     /// What the frame being laid out will ask for.
     next: Cell<SceneInput>,
-    wall: std::cell::RefCell<WallKey>,
+    glass: RefCell<Vec<Pane>>,
+    /// How opaque the panes placed from now on are.
+    fade: Cell<f32>,
+    wall: RefCell<WallKey>,
 }
 
 impl Stage {
@@ -120,6 +126,7 @@ impl Stage {
         let shared = Arc::new(Shared {
             mailbox: Mutex::new(Mailbox {
                 input,
+                glass: Vec::new(),
                 events: Vec::new(),
                 wall: None,
                 fresh: true,
@@ -148,7 +155,9 @@ impl Stage {
         Self {
             shared,
             next: Cell::new(input),
-            wall: std::cell::RefCell::new(WallKey::Plain),
+            glass: RefCell::default(),
+            fade: Cell::new(1.0),
+            wall: RefCell::new(WallKey::Plain),
         }
     }
 
@@ -171,9 +180,11 @@ impl Stage {
         self.shared.wake.notify_one();
     }
 
-    /// Starts describing a frame. Digits, scale and beads stay hidden unless placed.
+    /// Starts describing a frame. Whatever isn't placed in it stays hidden.
     pub fn begin(&self, input: SceneInput) {
         self.next.set(input);
+        self.glass.borrow_mut().clear();
+        self.fade.set(1.0);
     }
 
     pub fn place_digits(&self, digits: DigitsBox) {
@@ -194,9 +205,29 @@ impl Stage {
         self.next.set(next);
     }
 
+    pub fn place_nav(&self, nav: NavBox) {
+        let mut next = self.next.get();
+        next.nav = Some(nav);
+        self.next.set(next);
+    }
+
+    /// Later panes go on top of earlier ones.
+    pub fn place_glass(&self, pane: Pane) {
+        let pane = pane.faded(self.fade.get());
+        if pane.shows() {
+            self.glass.borrow_mut().push(pane);
+        }
+    }
+
+    /// How opaque the panes placed after this are, until the next call.
+    pub fn fade_glass(&self, alpha: f32) {
+        self.fade.set(alpha);
+    }
+
     /// Hands the described frame to the scene.
     pub fn commit(&self) {
         let next = self.next.get();
+        let glass = self.glass.borrow();
         let mut mailbox = self.shared.lock();
         // This runs while painting, so images are being seen again.
         let waited = mailbox.waiting.take().map(|since| since.elapsed());
@@ -205,9 +236,11 @@ impl Stage {
         let same = SceneInput {
             now: mailbox.input.now,
             ..next
-        } == mailbox.input;
+        } == mailbox.input
+            && *glass == mailbox.glass;
         if !same || back {
             mailbox.input = next;
+            mailbox.glass.clone_from(&glass);
             mailbox.fresh = true;
             self.shared.wake.notify_one();
         }
@@ -486,6 +519,7 @@ fn perform(shared: &Shared, output: Output) -> anyhow::Result<()> {
                 }
             }
             caught_up &= !std::mem::take(&mut mailbox.fresh);
+            sim.set_glass(&mailbox.glass);
             (
                 mailbox.input,
                 std::mem::take(&mut mailbox.events),
@@ -640,6 +674,7 @@ mod tests {
         let later = opened + PATIENCE * 2;
         let mut mailbox = Mailbox {
             input: SceneInput::default(),
+            glass: Vec::new(),
             events: Vec::new(),
             wall: None,
             fresh: false,

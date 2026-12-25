@@ -34,7 +34,9 @@ use crate::{
 /// `ENKI_DEBUG_SCENE="out.png key=value…"` draws the water scene into a file
 /// without opening a window. Keys: `w h scale minutes total state=idle|run|pause
 /// rest accent=<hex> light image=<path> dim settle calm pointer nodigits
-/// beads=<done> goal until`.
+/// beads=<done> goal until glass nav=<page> hover=<page> navx navy`. With `from=<page>
+/// ago=<ms>` the bar is on its way, and `film="0:0,900:1,…"` writes raw frames of it
+/// to the standard output, from then on on which page.
 pub fn render_scene() -> bool {
     use crate::scene::{
         gpu::{Backdrop, Gpu, Offscreen, Renderer},
@@ -151,15 +153,53 @@ pub fn render_scene() -> bool {
             None => Backdrop::Plain,
         });
         let mut sim = Simulation::new(input);
+        if options.contains_key("glass") {
+            sim.set_glass(&sample_glass(w));
+        }
         let frames = (settle * 60.) as u32;
+        // `nav=2 from=0 ago=120`: on its way from one page to another.
+        let ago = (number("ago", 9000.) * 0.06) as u32;
         for frame in 0..frames {
             now += Duration::from_micros(16_667);
+            if options.contains_key("nav") {
+                let item = if frame + ago < frames { "from" } else { "nav" };
+                sim.input.nav = Some(crate::scene::nav::NavBox {
+                    center_x: number("navx", 46.),
+                    center_y: number("navy", (h + 52.) / 2.),
+                    current: number(item, 0.) as usize,
+                    hovered: options.contains_key("hover").then(|| number("hover", 0.) as usize),
+                });
+            }
             if frame + 24 == frames && options.contains_key("splash") {
                 sim.event(SceneEvent::Press { x: 470., y: 90. });
             }
             sim.step(1. / 60., now);
         }
         let target = Offscreen::new(&gpu, (w * scale) as u32, (h * scale) as u32);
+        // 60 frames per second.
+        if let Some(cuts) = options.get("film") {
+            use std::io::Write as _;
+            let cuts: Vec<(f32, usize)> = cuts
+                .split(',')
+                .filter_map(|cut| cut.split_once(':'))
+                .filter_map(|(at, item)| Some((at.parse().ok()?, item.parse().ok()?)))
+                .collect();
+            let length = cuts.last().map_or(0., |cut| cut.0);
+            let mut out = std::io::stdout().lock();
+            for frame in 0..(length * 0.06) as u32 {
+                let at = frame as f32 / 0.06;
+                let item = cuts.iter().rfind(|cut| cut.0 <= at).map_or(0, |cut| cut.1);
+                if let Some(nav) = &mut sim.input.nav {
+                    nav.current = item;
+                }
+                now += Duration::from_micros(16_667);
+                sim.step(1. / 60., now);
+                if let Some(pixels) = target.render(&mut renderer, &sim) {
+                    out.write_all(&pixels).ok();
+                }
+            }
+            return;
+        }
         // Warm up, then time a few frames for the cost of one.
         target.render(&mut renderer, &sim);
         let started = Instant::now();
@@ -179,6 +219,22 @@ pub fn render_scene() -> bool {
         }
     });
     true
+}
+
+/// Panes about where the interface has them.
+fn sample_glass(w: f32) -> Vec<crate::scene::glass::Pane> {
+    use crate::scene::glass::{Cut, Pane};
+    let (cx, y) = (w / 2., 380.);
+    let menu = Pane::new([w - 330., 128., 290., 150.], 18., Cut::Menu);
+    vec![
+        Pane::new([cx - 104., y + 14., 48., 48.], 24., Cut::Control),
+        Pane::new([cx - 38., y, 76., 76.], 38., Cut::Control),
+        Pane::new([cx + 56., y + 14., 48., 48.], 24., Cut::Control).lifted(1.),
+        Pane::new([cx - 143., y + 100., 286., 30.], 15., Cut::Panel),
+        Pane::new([cx - 180., y + 140., 360., 60.], 20., Cut::Panel),
+        Pane::new([cx - 150., 8., 300., 36.], 18., Cut::Panel),
+        menu.joined([w - 160., 86., 110., 34.], 17., 24.),
+    ]
 }
 
 pub fn quiet() -> bool {

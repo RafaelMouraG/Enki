@@ -96,6 +96,10 @@ mod fallback {
         open_window()
     }
 
+    pub fn underlines_erase() -> bool {
+        false
+    }
+
     pub fn glass_begin(_: &Window, _: bool, _: Option<Backdrop>) {}
 
     pub fn glass_place(_: &Window, _: SharedString, _: Bounds<Pixels>, _: &GlassStyle) {}
@@ -163,7 +167,10 @@ mod mac {
         collections::{HashMap, HashSet},
         ffi::{c_void, CString},
         path::PathBuf,
-        sync::{Once, OnceLock},
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Once, OnceLock,
+        },
         time::{Duration, Instant},
     };
 
@@ -324,51 +331,96 @@ mod mac {
         glass_class().is_some()
     }
 
-    /// GPUI 0.2.2 adds up the alpha of everything it draws on macOS instead of
-    /// blending it. In a see-through window, translucent layers on top of each
-    /// other come out too opaque, which greys them: light glass looks dirty. The
-    /// mistake is one blend factor, set while a window's pipelines are built, so
-    /// it's corrected on its way to Metal. Only on this thread and only during
+    /// Set once underlines erase what's under them, see below.
+    static ERASES: AtomicBool = AtomicBool::new(false);
+
+    /// Whether `Window::paint_underline` takes away what was painted before it
+    /// instead of adding to it.
+    pub fn underlines_erase() -> bool {
+        ERASES.load(Ordering::Relaxed)
+    }
+
+    /// Changes how GPUI 0.2.2 blends what it draws on macOS, on its way to Metal
+    /// while a window's pipelines are built. Only on this thread and only during
     /// `open_window`; other users of Metal in the process aren't affected.
+    ///
+    /// It adds up the alpha of everything instead of blending it. In a see-through
+    /// window, translucent layers on top of each other come out too opaque, which
+    /// greys them: light glass looks dirty. That's one wrong blend factor.
+    ///
+    /// Underlines turn into an eraser: glass in front of the interface needs a hole
+    /// in it, for the scene below to show the glass. Nothing else can make one, and
+    /// there are no other underlines.
     pub fn with_correct_blending<R>(open_window: impl FnOnce() -> R) -> R {
-        thread_local!(static CORRECTING: Cell<bool> = const { Cell::new(false) });
+        thread_local! {
+            static CORRECTING: Cell<bool> = const { Cell::new(false) };
+            static ERASER: Cell<bool> = const { Cell::new(false) };
+        }
         type SetFactor = extern "C" fn(&Object, Sel, usize);
-        static ORIGINAL: OnceLock<SetFactor> = OnceLock::new();
+        type SetLabel = extern "C" fn(&Object, Sel, Id);
+        static FACTOR: OnceLock<SetFactor> = OnceLock::new();
+        static LABEL: OnceLock<SetLabel> = OnceLock::new();
         static INSTALLED: Once = Once::new();
 
-        extern "C" fn set_factor(this: &Object, selector: Sel, factor: usize) {
-            // MTLBlendFactorOne and MTLBlendFactorOneMinusSourceAlpha.
-            let factor = match factor {
-                1 if CORRECTING.get() => 5,
-                factor => factor,
-            };
-            if let Some(original) = ORIGINAL.get() {
-                original(this, selector, factor);
+        const ZERO: usize = 0;
+        const ONE: usize = 1;
+        const ONE_MINUS_SOURCE_ALPHA: usize = 5;
+
+        extern "C" fn set_label(this: &Object, selector: Sel, label: Id) {
+            if CORRECTING.get() && !label.is_null() {
+                let same: BOOL = unsafe { msg_send![label, isEqualToString: nsstring("underlines")] };
+                ERASER.set(same == YES);
+            }
+            if let Some(original) = LABEL.get() {
+                original(this, selector, label);
             }
         }
 
+        // The last one GPUI sets.
+        extern "C" fn set_factor(this: &Object, selector: Sel, factor: usize) {
+            let factor = match factor {
+                ONE if CORRECTING.get() => ONE_MINUS_SOURCE_ALPHA,
+                factor => factor,
+            };
+            if let Some(original) = FACTOR.get() {
+                original(this, selector, factor);
+            }
+            if CORRECTING.get() && ERASER.take() {
+                unsafe {
+                    let _: () = msg_send![this, setSourceRGBBlendFactor: ZERO];
+                    let _: () = msg_send![this, setSourceAlphaBlendFactor: ZERO];
+                }
+                ERASES.store(true, Ordering::Relaxed);
+            }
+        }
+
+        /// Puts `new` in the place of a method and returns what was there.
+        unsafe fn replace(object: Id, selector: Sel, new: runtime::Imp) -> Option<runtime::Imp> {
+            if object.is_null() {
+                return None;
+            }
+            // The class behind the public one is private; the instance knows it.
+            let method = runtime::class_getInstanceMethod(runtime::object_getClass(object), selector);
+            if method.is_null() {
+                return None;
+            }
+            Some(runtime::method_setImplementation(method.cast_mut(), new))
+        }
+
         INSTALLED.call_once(|| unsafe {
-            // The class behind the public one is private; ask an instance.
             let Some(class) = Class::get("MTLRenderPipelineDescriptor") else {
                 return;
             };
             let pipeline: Id = msg_send![class, new];
             let attachments: Id = msg_send![pipeline, colorAttachments];
             let attachment: Id = msg_send![attachments, objectAtIndexedSubscript: 0usize];
-            if !attachment.is_null() {
-                let class = runtime::object_getClass(attachment);
-                let method =
-                    runtime::class_getInstanceMethod(class, sel!(setDestinationAlphaBlendFactor:));
-                if !method.is_null() {
-                    let original = runtime::method_getImplementation(method);
-                    ORIGINAL
-                        .set(std::mem::transmute::<runtime::Imp, SetFactor>(original))
-                        .ok();
-                    runtime::method_setImplementation(
-                        method.cast_mut(),
-                        std::mem::transmute::<SetFactor, runtime::Imp>(set_factor),
-                    );
-                }
+            let new = std::mem::transmute::<SetFactor, runtime::Imp>(set_factor);
+            if let Some(old) = replace(attachment, sel!(setDestinationAlphaBlendFactor:), new) {
+                FACTOR.set(std::mem::transmute::<runtime::Imp, SetFactor>(old)).ok();
+            }
+            let new = std::mem::transmute::<SetLabel, runtime::Imp>(set_label);
+            if let Some(old) = replace(pipeline, sel!(setLabel:), new) {
+                LABEL.set(std::mem::transmute::<runtime::Imp, SetLabel>(old)).ok();
             }
             let _: () = msg_send![pipeline, release];
         });
